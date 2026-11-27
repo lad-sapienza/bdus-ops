@@ -670,7 +670,10 @@ vector or not.
 
 1. Exports a safety copy first (skip with `--no-backup`), then asks you to
    confirm (skip with `--yes`) — this recompresses in place and is lossy.
-2. Lists candidates straight out of `bdus_files` (one `psql`/PDO query).
+2. Lists candidates straight out of `bdus_files` (one `psql`/PDO query): id,
+   extension and — from BraDypUS 5.30 on — the file's `uuid`. A binary lives at
+   `files/<uuid>.<ext lower-case>`; an app not yet upgraded (no `uuid` column)
+   still has `files/<id>.<ext as stored>`, and both are handled.
 3. Converts every candidate in **one throwaway `alpine` + ImageMagick
    container** run against the instance's own `data/projects/<app>/files`
    bind mount — not the `api` image, which only carries GD (no TIFF decode
