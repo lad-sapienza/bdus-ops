@@ -14,7 +14,10 @@
 
 SHELL=/bin/bash
 15 2 * * *  debian  /usr/local/bin/bdus backup all --reason cron  >> /var/log/bdus-backup.log 2>&1
-# weekly integrity check of every repo (5% data read)
-# 40 3 * * 0  debian  /usr/local/bin/bdus backup verify all  >> /var/log/bdus-backup.log 2>&1
+# weekly integrity check of every repo: read-only `restic check` on a random 5%
+# of the data, then stamps <instance>/backups/.last-verified for `bdus status`.
+# Sunday 03:40 — well clear of the 02:15 backup (verify takes no backup lock, so
+# don't overlap it with a backup or a prune).
+40 3 * * 0  debian  /usr/local/bin/bdus backup verify all  >> /var/log/bdus-backup.log 2>&1
 # optional heartbeat: mail yourself if anything is wrong
 # 5  8 * * *  debian  /usr/local/bin/bdus status || echo "bdus status FAILED on $(hostname)"

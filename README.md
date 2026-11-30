@@ -102,8 +102,10 @@ sudo cp etc/cron.d/bdus-backup /etc/cron.d/bdus-backup   # edit the user/path fi
 ```
 
 Nightly `bdus backup all` at 02:15 (`bdus setup host` already created
-`/var/log/bdus-backup.log` for the cron user). Uncomment the weekly
-`bdus backup verify all` line in the file if you want it.
+`/var/log/bdus-backup.log` for the cron user), plus a weekly
+`bdus backup verify all` on Sundays at 03:40 (see
+[Verifying backups](#verifying-backups)). If you installed the cron file before
+the verify line was enabled, copy it again.
 
 ### Back up now, and see what you have
 
@@ -511,7 +513,8 @@ to know it copied a consistent state.
   chosen restore point — the offline / hand-off / "freeze this milestone outside
   the retention policy" artifact. `bdus restore --bundle` consumes it.
 - `bdus backup verify [instance|all]` — `restic check --read-data-subset=5%`,
-  records the date for `bdus status` (`BACKUP_VERIFY_DAYS`)
+  records the date for `bdus status` (`BACKUP_VERIFY_DAYS`); see
+  [Verifying backups](#verifying-backups)
 - `bdus backup prune [instance|all]` — `forget --prune` now, under the lock
 
 `bdus update` always takes a fresh backup first, tagged
@@ -520,6 +523,27 @@ to know it copied a consistent state.
 
 Needs `restic ≥ 0.17` and `jq` (`bdus setup host` installs both; the pinned
 restic version is in `setup/host.sh`).
+
+#### Verifying backups
+
+`bdus backup verify [instance|all]` checks that the restic repos are still
+readable and consistent. It is read-only: no snapshot, database or project file
+is touched, and nothing is repaired.
+
+- Per instance it runs `restic check --read-data-subset=5%`: the repo structure
+  (indexes, snapshots, trees) is checked in full, and a random 5% of the data
+  packs is read back and hash-verified. Over a few weeks that samples most of the
+  repo without reading it all every time.
+- On success it writes a timestamp to `<instance>/backups/.last-verified`.
+  `bdus status` warns when it is older than `BACKUP_VERIFY_DAYS` (default 7), so
+  a verify that silently stopped running shows up.
+- On failure it prints `FAILED` and exits 1; the timestamp is not updated. Look
+  at the restic output, and take a fresh `bdus backup` / `bundle` before digging.
+- Instances without a repo are skipped with a warning.
+- Cost: I/O proportional to repo size, instances one after another. It takes no
+  backup lock — restic's shared lock lets it run beside a backup, but not beside
+  a `prune`, and a backup start clears restic locks. Avoid the 02:15 backup slot
+  (the cron runs it Sundays 03:40).
 
 Cron: the repo ships a sample at `etc/cron.d/bdus-backup` (see Layout below)
 — the user on the cron line must be the one that owns the deploy, not root.
