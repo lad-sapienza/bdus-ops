@@ -52,6 +52,7 @@ bdus status
 | back up now | `bdus backup all` |
 | new release 5.4.8 | `bdus tags` → `bdus update all 5.4.8` (also upgrades every app) |
 | apps waiting for an upgrade | `bdus app upgrade prod --dry-run` → `bdus app upgrade prod` |
+| switch to one container | see "One container" |
 | restore prod (latest) | `bdus restore prod` |
 | add an app | `bdus app add prod --name X --engine pgsql --email …` |
 | convert sqlite app to pgsql | `bdus app to-pgsql prod X` |
@@ -139,6 +140,64 @@ back with:
 bdus backup list prod
 bdus restore prod --at <the pre-update run> --yes
 ```
+
+### One container
+
+From BraDypUS 5.34.0 an instance can run as **one** container (API and interface)
+instead of `api` + `frontend`. Same addresses, same data directory, nothing to
+convert, and the way back is the same. The service is still called `api`: backup,
+restore, `app …`, `cors` and `update` work as before. Stopping it (as `restore`
+does) takes the interface down too.
+
+**1. Prepare** (the layout does not change yet):
+
+```bash
+bdus self-update
+bdus update all 5.34.0     # or later; still two containers
+bdus status                # all green before going on
+df -h                      # keep a few GB free: large transfers are buffered on disk
+```
+
+**2. Edit `config.env`**, for the instance you switch:
+
+```bash
+INSTANCE_prod_LAYOUT=single
+INSTANCE_prod_TRUSTED_PROXIES=<IP of the proxy VM>   # required
+INSTANCE_prod_MEM_API=1280m                          # old MEM_API + MEM_FRONT, rounded up
+```
+
+**3. Switch** (the site is down for a few seconds):
+
+```bash
+bdus backup prod
+bdus backup verify prod    # stop here if it fails
+bdus init prod
+bdus status
+bdus doctor
+```
+
+The outer proxy keeps the same address and port. It must already send
+`X-Forwarded-For` and `X-Forwarded-Proto` (see "Opening to the internet").
+
+**4. Check**, through the public address:
+
+- log in; in the browser's developer tools the cookie `bdus_s_<app>` is **Secure**;
+- `bdus logs prod --tail 20`: on the request lines that end with the browser name,
+  the first field is the proxy VM's address. If it is another one (for instance a
+  `172.…` Docker gateway), put *that* one in `TRUSTED_PROXIES` and run
+  `bdus init prod` again;
+- open a record with images and a map; reload a page deep inside the app;
+- upload a large file and download it; download an app backup;
+- `docker stats --no-stream`: memory well below the limit.
+
+For the first days: `bdus status`, `docker stats`, and
+`bdus logs prod | grep -E "\[(warn|error|crit)\]|WARNING"`. A
+`server reached pm.max_children` warning means that all 20 PHP workers were busy. Nginx lines saying a response was
+`buffered to a temporary file` are normal for large downloads.
+
+**Going back:** set `INSTANCE_prod_LAYOUT=pair`, empty `INSTANCE_prod_TRUSTED_PROXIES`
+(the `frontend` container must be trusted too, and the default covers it), restore
+`INSTANCE_prod_MEM_API`, then `bdus init prod`. No data restore is needed.
 
 ### Restore
 
@@ -272,8 +331,11 @@ Recovery, in order:
 Creates `$BDUS_ROOT/<instance>/` from the `INSTANCE_<instance>_*` keys in
 `config.env`:
 
-- fetches `bradypus.yml` (ref `GHCR_YAML_REF`) — kept intact; it still declares
-  named Docker volumes for anyone else deploying it as-is
+- fetches `bradypus.yml`, or `bradypus-single.yml` when
+  `INSTANCE_<n>_LAYOUT=single` (ref `GHCR_YAML_REF`) — kept intact; both declare
+  named Docker volumes for anyone else deploying them as-is. On a re-run it points
+  `COMPOSE_FILE` in `.env` at the file of the current layout and, going to one
+  container, removes the old `frontend` container
 - creates `data/projects/` and, for a Postgres instance, `data/pgdata/` —
   **host bind mounts**, not named volumes: this is a single-operator install
   with direct SSH access, so a plain directory is simpler to inspect and back
@@ -433,7 +495,7 @@ see "Opening to the internet" below.
 
 ### `bdus status`
 
-Read-only. Per instance: container states + running image, health endpoint,
+Read-only. Per instance: layout (config vs running), container states + running image, health endpoint,
 Postgres `pg_isready`, Martin `/health` (if enabled), newest `*-files-*.tar.gz`
 backup and its age. Warns when the running api image does not match the `.env`
 pin. **Exit `1`** if any container is not running, health fails, Postgres or
@@ -450,8 +512,9 @@ so `bdus update all $(bdus tags)` can't be mistyped.
 
 ### `bdus update <instance|all> <X.Y.Z> [--yes] [--no-backup] [--no-migrate]`
 
-1. Aborts unless `API_IMAGE:<ver>` **and** `APP_IMAGE:<ver>` exist on GHCR
-   (`docker manifest inspect`).
+1. Aborts unless the `<ver>` images used by the targeted instances exist on GHCR
+   (`docker manifest inspect`): `API_IMAGE` and `APP_IMAGE` with two containers,
+   `SINGLE_IMAGE` with one.
 2. For each instance in `INSTANCES` order (so `demo` before `prod`):
    - `bdus backup <instance>` first (skip with `--no-backup`), tagged
      `reason:pre-update_<from>-to-<to>`
@@ -889,7 +952,8 @@ Checks invariants and exits non-zero on failure: docker enabled + `live-restore`
 `ufw` active, `bdus-fw.sh` + `bdus-fw.service` present/enabled, `DOCKER-USER`
 DROP rules present, backup cron installed, `restic ≥ 0.17` + `jq` present; per
 instance: dir + `.env` (perms `600`) + `bdus.override.yml`, compose config valid,
-`api` running, `data/projects/` present, restic repo initialised + `repo.key`
+`api` running, `data/projects/` present, with one container the right Compose file
+and the trusted proxy, restic repo initialised + `repo.key`
 `600`, Postgres accepting connections **and** its data actually readable
 (if enabled), `gis-data/` present + Martin healthy (if enabled). Some host checks need passwordless `sudo` for `iptables`/`ufw`;
 they degrade to warnings otherwise.
@@ -908,8 +972,8 @@ to open that same catalog file — it would have caught this immediately.
 |---|---|
 | `BDUS_ROOT` | directory holding one subdir per instance |
 | `INSTANCES` | space-separated names; **order = update order** |
-| `API_IMAGE` / `APP_IMAGE` | GHCR image names |
-| `GHCR_YAML_REF` | git ref for the fetched `bradypus.yml` |
+| `API_IMAGE` / `APP_IMAGE` / `SINGLE_IMAGE` | GHCR image names |
+| `GHCR_YAML_REF` | git ref for the fetched Compose file |
 | `BDUS_VERSION` | default pin written by `bdus init` |
 | `HEALTH_PATH` | unauthenticated 200 endpoint for health checks |
 | `STALE_BACKUP_DAYS` | `bdus status` fails if the newest backup / snapshot is older |
@@ -917,13 +981,14 @@ to open that same catalog file — it would have caught this immediately.
 | `BACKUP_PRUNE` | when `forget` also prunes — `weekly` (Sundays) / `always` / `never` |
 | `BACKUP_VERIFY_DAYS` | `bdus status` warns if the last `bdus backup verify` is older |
 | `PROXY_ALLOW_IPS` | IPs allowed through `DOCKER-USER` to the published ports |
-| `INSTANCE_<n>_PORT` | `<ip>:<port>` bind for the frontend |
+| `INSTANCE_<n>_PORT` | published `<ip>:<port>` |
+| `INSTANCE_<n>_LAYOUT` | `pair` (default): `api` + `frontend`; `single`: one container — see "One container" |
 | `INSTANCE_<n>_POSTGRES` | `1` adds a shared Postgres (PostGIS-enabled) service, `0` sqlite only |
 | `INSTANCE_<n>_ALLOW_NEW_APP` | `0` (prod) or `1` (demo/edu) |
 | `INSTANCE_<n>_CORS_ORIGIN` | optional: sets the API's `BRADYPUS_CORS_ORIGIN` — one or more allowed origins, **space-separated** (exact match, no wildcard). Quote it in `config.env` when it contains a space. Empty (default) leaves it unset (no CORS headers). Baked into `bdus.override.yml`, so a plain `bdus init <instance>` re-run picks up a change |
-| `INSTANCE_<n>_TRUSTED_PROXIES` | optional: sets the API's `BRADYPUS_TRUSTED_PROXIES` — comma-separated IPs / IPv4 CIDRs of the proxies in front of the API, whose `X-Forwarded-For` is believed for the per-address **rate limits** (API keys, failed logins; HTTP 429). Empty (default) keeps the private ranges set by `bradypus.yml` (`10/8`, `172.16/12`, `192.168/16`), which cover the frontend container and a proxy VM on the LAN — no manual step. The outer nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for`. Baked into `bdus.override.yml` |
+| `INSTANCE_<n>_TRUSTED_PROXIES` | **required with `LAYOUT=single`** (the proxy's IP, or `none`), otherwise optional: sets the API's `BRADYPUS_TRUSTED_PROXIES` — comma-separated IPs / IPv4 CIDRs of the proxies in front of the API, whose `X-Forwarded-For` is believed for the per-address **rate limits** (API keys, failed logins; HTTP 429). With two containers, empty (default) keeps the private ranges set by `bradypus.yml` (`10/8`, `172.16/12`, `192.168/16`), which cover the frontend container and a proxy VM on the LAN — no manual step. The outer nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for`. Baked into `bdus.override.yml` |
 | `INSTANCE_<n>_ACCENT_INSENSITIVE` | `1` makes the API's text search ignore accents and case (`BRADYPUS_ACCENT_INSENSITIVE`), `0` leaves it off. Empty (default): `1` when `POSTGRES=1`, else `0`. Needs api image ≥ 5.26. On pgsql apps it relies on the `unaccent` extension: `bdus app add` / `import` enable it, `bdus app unaccent <instance> [app]` does it for apps created earlier. Baked into `bdus.override.yml` (a plain `bdus init <instance>` re-run picks up a change) |
-| `INSTANCE_<n>_MEM_API` / `_MEM_FRONT` | container memory limits |
+| `INSTANCE_<n>_MEM_API` / `_MEM_FRONT` | container memory limits (`single`: only `MEM_API`) |
 | `INSTANCE_<n>_MARTIN` | `1` adds a Martin (vector tile) service — requires `POSTGRES=1` |
 | `INSTANCE_<n>_MARTIN_PORT` | `<ip>:<port>` bind for Martin (only used when `MARTIN=1`) |
 | `INSTANCE_<n>_POSTGRES_PORT` | optional `<ip>:<port>` to publish Postgres itself, with TLS (e.g. for QGIS via `<app>_gis` — requires `POSTGRES=1`); empty (default) keeps it internal-only — see "TLS on the published Postgres port" above |

@@ -30,6 +30,15 @@ for i in $INSTANCES; do
   chk  "  compose config valid"        "dc '$i' config --quiet"
   chk  "  api container running"        "has_line \"dc '$i' ps --status running --format '{{.Service}}'\" '^api\$'"
   chk  "  data/projects present"        "[ -d '$d/data/projects' ]"
+  if [ "$(instance_layout "$i")" = single ]; then
+    tp="$(cfg_instance "$i" TRUSTED_PROXIES)"
+    chk "  one container: Compose file"    "grep -q '^COMPOSE_FILE=bradypus-single.yml:' '$d/.env'"
+    chk "  one container: TRUSTED_PROXIES set in config.env" "[ -n '$tp' ]"
+    if [ -n "$tp" ] && [ "$tp" != none ]; then
+      chk "  one container: running api trusts it" \
+          "[ \"\$(dc '$i' exec -T api printenv BRADYPUS_TRUSTED_PROXIES </dev/null)\" = '$tp' ]"
+    fi
+  fi
   chk  "  restic repo initialised"      "[ -f '$d/backups/repo/config' ]"
   chk  "  repo.key is chmod 600"        "[ \"\$(stat -c '%a' '$d/backups/repo.key' 2>/dev/null)\" = 600 ]"
   chkw "  RESTIC_PASSWORD in .env"      "grep -q '^RESTIC_PASSWORD=' '$d/.env'"

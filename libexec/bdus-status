@@ -33,6 +33,15 @@ for i in $INSTANCES; do
     done <<< "$ps"
   fi
 
+  # layout in config.env vs what is actually running
+  layout="$(instance_layout "$i")"
+  front="$(printf '%s\n' "$ps" | cut -f1 | grep -x frontend || true)"
+  if [ "$layout" = single ] && [ -n "$front" ]; then
+    bad "  layout  config says single but a frontend container is running — run: bdus init $i"; rc=1
+  elif [ "$layout" = pair ] && [ -n "$ps" ] && [ -z "$front" ]; then
+    bad "  layout  config says two containers but there is no frontend — run: bdus init $i"; rc=1
+  else ok "  layout  $layout"; fi
+
   # health
   if instance_health "$i"; then ok "  health  $(env_get "$i" BDUS_PORT)${HEALTH_PATH}  → 200"
   else bad "  health  unreachable"; rc=1; fi
