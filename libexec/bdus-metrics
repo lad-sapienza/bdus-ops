@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# bdus metrics collect                       one sample per instance (run by cron)
+# bdus metrics report [instance|all] [--days N]   typical and peak values (default 1 day)
+# bdus metrics alerts [--lines N]            the latest alerts
+# bdus metrics test-alert                    send a test message through ALERT_CMD
+#
+# Samples go to METRICS_DIR/<instance>-<YYYY-MM>.csv (default <BDUS_ROOT>/metrics).
+# Only numbers are stored: no addresses, no request paths, no user data.
+#
+# Alerts (config.env): ALERT_CMD receives the message on stdin, e.g.
+#   ALERT_CMD='mail -s "bdus alert" admin@example.org'
+# One message when a problem appears; one more when a lasting one (down, memory,
+# disk, backup) ends. All are also written to METRICS_DIR/alerts.log. Thresholds: ALERT_MEM_PCT, ALERT_DISK_PCT, ALERT_5XX.
+set -euo pipefail
+# shellcheck disable=SC1091
+. "$BDUS_OPS_DIR/lib/common.sh"
+
+: "${METRICS_DIR:=$BDUS_ROOT/metrics}"
+: "${ALERT_CMD:=}"
+: "${ALERT_MEM_PCT:=85}"    # container memory, % of its limit
+: "${ALERT_DISK_PCT:=85}"   # filesystem of BDUS_ROOT
+: "${ALERT_5XX:=20}"        # 5xx answers in one sample
+
+HEADER="time,epoch,up,health_ms,mem_mib,mem_limit_mib,cpu_pct,pg_mem_mib,restarts,requests,errors_5xx,max_children,workers_killed,server_errors,backup_age_h,disk_pct,disk_free_gb,load1,host_mem_free_mib"
+
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true; }
+
+# "52.98MiB" → 53 (MiB, rounded)
+to_mib() {
+  awk -v v="$1" 'BEGIN {
+    n = v + 0; u = v; sub(/^[0-9.]+/, "", u)
+    if (u == "B") n /= 1048576
+    else if (u ~ /^[kK]/) n /= 1024
+    else if (u ~ /^G/) n *= 1024
+    else if (u ~ /^T/) n *= 1048576
+    printf "%.0f", n
+  }'
+}
+
+send_alert() {   # send_alert <message>
+  printf '%s  %s\n' "$(date -u +%FT%TZ)" "$1" >> "$METRICS_DIR/alerts.log"
+  [ -n "$ALERT_CMD" ] || return 0
+  printf '%s\n' "$1" | bash -c "$ALERT_CMD" >/dev/null 2>&1 \
+    || printf '%s  (ALERT_CMD failed)\n' "$(date -u +%FT%TZ)" >> "$METRICS_DIR/alerts.log"
+}
+
+# report problems that appeared since the last sample, and states that ended
+notify_changes() {   # notify_changes <instance> <current problems, one per line>
+  local i="$1" now_list="$2" f="$METRICS_DIR/.$1.problems" before="" p
+  [ -f "$f" ] && before="$(cat "$f")"
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    printf '%s\n' "$before" | cut -d: -f1 | grep -Fx -- "${p%%:*}" >/dev/null \
+      || send_alert "bdus $i — PROBLEM ${p#*: }"
+  done <<< "$now_list"
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    # these are counts of events: they happened, there is nothing to resolve
+    case "${p%%:*}" in workers|killed|5xx) continue ;; esac
+    # without a running container, memory was not measured: not the same as resolved
+    case "$now_list" in *"down:"*) [ "${p%%:*}" != memory ] || continue ;; esac
+    printf '%s\n' "$now_list" | cut -d: -f1 | grep -Fx -- "${p%%:*}" >/dev/null \
+      || send_alert "bdus $i — resolved: ${p#*: }"
+  done <<< "$before"
+  printf '%s' "$now_list" > "$f"
+}
+
+collect_one() {
+  local i="$1" now since state d
+  d="$(instance_dir "$i")"
+  now="$(date +%s)"
+  state="$METRICS_DIR/.$i.state"          # "<epoch of last sample> <last up>"
+  local last="" last_up=1
+  [ -f "$state" ] && read -r last last_up < "$state" || true
+  since="${last:-$((now - 300))}"
+
+  # health, from the published address
+  local hp up=0 health_ms="" t
+  hp="$(env_get "$i" BDUS_PORT || true)"
+  if t="$(curl -fs --max-time 10 -o /dev/null -w '%{time_total}' "http://${hp}${HEALTH_PATH}" 2>/dev/null)"; then
+    up=1; health_ms="$(awk -v s="$t" 'BEGIN { printf "%.0f", s * 1000 }')"
+  fi
+
+  # api container: memory, cpu, restarts
+  local api="" mem="" limit="" cpu="" restarts="" line usage_s limit_s
+  api="$(dc "$i" ps -q api 2>/dev/null </dev/null | head -1 || true)"
+  if [ -n "$api" ]; then
+    line="$(docker stats --no-stream --format '{{.MemUsage}}|{{.CPUPerc}}' "$api" 2>/dev/null || true)"
+    if [ -n "$line" ]; then
+      usage_s="${line%%/*}"; usage_s="${usage_s// /}"
+      limit_s="${line#*/}"; limit_s="${limit_s%%|*}"; limit_s="${limit_s// /}"
+      mem="$(to_mib "$usage_s")"; limit="$(to_mib "$limit_s")"
+      cpu="${line##*|}"; cpu="${cpu%\%}"
+    fi
+    restarts="$(docker inspect -f '{{.RestartCount}}' "$api" 2>/dev/null || true)"
+  fi
+
+  local pg="" pg_mem=""
+  if instance_has_pg "$i"; then
+    pg="$(dc "$i" ps -q postgres 2>/dev/null </dev/null | head -1 || true)"
+    if [ -n "$pg" ]; then
+      line="$(docker stats --no-stream --format '{{.MemUsage}}' "$pg" 2>/dev/null || true)"
+      line="${line%%/*}"; [ -z "$line" ] || pg_mem="$(to_mib "${line// /}")"
+    fi
+  fi
+
+  # what the server logged since the last sample (counted, never copied)
+  local counts="0 0 0 0 0"
+  if [ -n "$api" ]; then
+    counts="$(docker logs --since "$since" --until "$now" "$api" 2>&1 | HP="$HEALTH_PATH" awk '
+      / HTTP\/[0-9.]+" [0-9][0-9][0-9] / {
+        if (index($0, ENVIRON["HP"])) next          # our own health checks
+        req++
+        if ($0 ~ / HTTP\/[0-9.]+" 5[0-9][0-9] /) e5++
+        next
+      }
+      /reached pm\.max_children|reached MaxRequestWorkers/ { mc++ }
+      /exited on signal 9|Out of memory|Allowed memory size/ { killed++ }
+      /\[(error|crit|alert|emerg)\]|PHP Fatal error/ { err++ }
+      END { printf "%d %d %d %d %d", req, e5, mc, killed, err }' || echo "0 0 0 0 0")"
+  fi
+  local requests e5 maxch killed srverr
+  read -r requests e5 maxch killed srverr <<< "$counts"
+
+  local backup_age="" bm
+  if [ -f "$(backup_lastok "$i")" ]; then
+    bm="$(mtime "$(backup_lastok "$i")")"; [ -z "$bm" ] || backup_age=$(( (now - bm) / 3600 ))
+  fi
+
+  local disk_pct="" disk_free="" load1="" host_free=""
+  read -r disk_pct disk_free <<< "$(df -Pk "$BDUS_ROOT" | awk 'NR==2 { p = $5; sub(/%/, "", p); printf "%s %.0f", p, $4 / 1048576 }')"
+  [ -r /proc/loadavg ] && read -r load1 _ < /proc/loadavg || true
+  [ -r /proc/meminfo ] && host_free="$(awk '/^MemAvailable:/ { printf "%.0f", $2 / 1024 }' /proc/meminfo)" || true
+
+  local csv="$METRICS_DIR/$i-$(date -u +%Y-%m).csv"
+  [ -s "$csv" ] || printf '%s\n' "$HEADER" > "$csv"
+  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+    "$(date -u +%FT%TZ)" "$now" "$up" "$health_ms" "$mem" "$limit" "$cpu" "$pg_mem" "$restarts" \
+    "$requests" "$e5" "$maxch" "$killed" "$srverr" "$backup_age" "$disk_pct" "$disk_free" "$load1" "$host_free" >> "$csv"
+  printf '%s %s\n' "$now" "$up" > "$state"
+
+  # problems, as "key: text" (the key decides whether it is new or already known)
+  local problems="" nl=$'\n'
+  # two samples in a row: a restart during an update is not an outage
+  if [ "$up" = 0 ] && [ "$last_up" = 0 ]; then problems+="down: the instance does not answer$nl"; fi
+  if [ -n "$mem" ] && [ "${limit:-0}" -gt 0 ] && [ $(( mem * 100 / limit )) -ge "$ALERT_MEM_PCT" ]; then
+    problems+="memory: api memory at ${mem} of ${limit} MiB$nl"; fi
+  if [ -n "$disk_pct" ] && [ "$disk_pct" -ge "$ALERT_DISK_PCT" ]; then
+    problems+="disk: disk ${disk_pct}% full, ${disk_free} GB left$nl"; fi
+  if [ -n "$backup_age" ] && [ "$backup_age" -gt $(( STALE_BACKUP_DAYS * 24 )) ]; then
+    problems+="backup: last successful backup ${backup_age} hours ago$nl"; fi
+  if [ "$maxch" -gt 0 ]; then problems+="workers: all PHP workers were busy$nl"; fi
+  if [ "$killed" -gt 0 ]; then problems+="killed: PHP ran out of memory ($killed times)$nl"; fi
+  if [ "$e5" -ge "$ALERT_5XX" ]; then problems+="5xx: $e5 server errors since the last sample$nl"; fi
+  notify_changes "$i" "$problems"
+}
+
+# values of one CSV column, sorted, empty ones dropped
+column_of() {   # column_of <file> <name>
+  awk -F, -v n="$2" 'NR==1 { for (i=1;i<=NF;i++) if ($i==n) c=i; next } c && $c != "" { print $c }' "$1" | sort -n
+}
+# median, 95th percentile and maximum of a column → "m p95 max"
+stats_of() {
+  column_of "$1" "$2" | awk '{ v[NR]=$1 } END {
+    if (!NR) { print "- - -"; exit }
+    m = v[int((NR+1)/2)]; p = int(NR*0.95); if (p < NR*0.95) p++; if (p < 1) p = 1
+    print m, v[p], v[NR] }'
+}
+sum_of()  { column_of "$1" "$2" | awk '{ s+=$1 } END { printf "%d", s }'; }
+last_of() { awk -F, -v n="$2" 'NR==1 { for (i=1;i<=NF;i++) if ($i==n) c=i; next } c && $c != "" { v=$c } END { print (v=="" ? "-" : v) }' "$1"; }
+
+report_one() {
+  local i="$1" days="$2" from tmp files
+  from=$(( $(date +%s) - days * 86400 ))
+  info "$i — last $days day(s)"
+  files="$(ls "$METRICS_DIR/$i"-[0-9][0-9][0-9][0-9]-[0-9][0-9].csv 2>/dev/null || true)"
+  if [ -z "$files" ]; then say "  no samples yet (is the cron installed? see README.md \"Metrics\")"; return 0; fi
+  tmp="$(mktemp)"
+  printf '%s\n' "$HEADER" > "$tmp"
+  # shellcheck disable=SC2086
+  awk -F, -v from="$from" 'FNR > 1 && $2 >= from' $files >> "$tmp"
+  local n; n=$(( $(wc -l < "$tmp") - 1 ))
+  if [ "$n" -le 0 ]; then say "  no samples in this period"; rm -f "$tmp"; return 0; fi
+
+  local up; up="$(sum_of "$tmp" up)"
+  local med p95 max
+  say "  samples        $n   (answering: $(awk -v u="$up" -v n="$n" 'BEGIN { printf "%.2f%%", 100*u/n }'))"
+  read -r med p95 max <<< "$(stats_of "$tmp" health_ms)"
+  say "  health ms      typical $med   95% under $p95   worst $max"
+  read -r med p95 max <<< "$(stats_of "$tmp" mem_mib)"
+  say "  api memory     typical $med   95% under $p95   peak $max   MiB of $(last_of "$tmp" mem_limit_mib)"
+  read -r med p95 max <<< "$(stats_of "$tmp" cpu_pct)"
+  say "  api cpu %      typical $med   95% under $p95   peak $max"
+  read -r med p95 max <<< "$(stats_of "$tmp" pg_mem_mib)"
+  [ "$med" = "-" ] || say "  postgres mem   typical $med   95% under $p95   peak $max   MiB"
+  read -r med p95 max <<< "$(stats_of "$tmp" load1)"
+  [ "$med" = "-" ] || say "  host load      typical $med   95% under $p95   peak $max"
+  read -r med p95 max <<< "$(stats_of "$tmp" host_mem_free_mib)"
+  [ "$med" = "-" ] || say "  host free mem  lowest $(column_of "$tmp" host_mem_free_mib | head -1) MiB"
+  say "  requests       $(sum_of "$tmp" requests)"
+  say "  5xx answers    $(sum_of "$tmp" errors_5xx)"
+  say "  server errors  $(sum_of "$tmp" server_errors)"
+  say "  workers full   $(sum_of "$tmp" max_children)"
+  say "  out of memory  $(sum_of "$tmp" workers_killed)"
+  say "  restarts       $(last_of "$tmp" restarts) (since the container was created)"
+  read -r med p95 max <<< "$(stats_of "$tmp" backup_age_h)"
+  say "  backup age h   now $(last_of "$tmp" backup_age_h)   oldest seen $max"
+  say "  disk           $(last_of "$tmp" disk_pct)% used, $(last_of "$tmp" disk_free_gb) GB free"
+  rm -f "$tmp"
+}
+
+sub="${1:-report}"; [ $# -gt 0 ] && shift || true
+case "$sub" in
+  collect)
+    mkdir -p "$METRICS_DIR"
+    # one run at a time
+    if command -v flock >/dev/null 2>&1; then
+      exec 8>"$METRICS_DIR/.lock"
+      flock -n 8 || exit 0
+    fi
+    for i in $INSTANCES; do
+      [ -f "$(instance_dir "$i")/.env" ] || continue
+      # a failure on one instance must not hide the others
+      ( collect_one "$i" ) || warn "metrics: sample of $i failed"
+    done ;;
+  report)
+    target=all; days=1
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --days) days="${2:?}"; shift 2 ;;
+        -*)     die "unknown option: $1" ;;
+        *)      target="$1"; shift ;;
+      esac
+    done
+    [[ "$days" =~ ^[0-9]+$ ]] || die "--days wants a number"
+    targets="$(resolve_instances "$target")"
+    for i in $targets; do report_one "$i" "$days"; done ;;
+  alerts)
+    lines=20
+    [ "${1:-}" != --lines ] || lines="${2:?}"
+    if [ -s "$METRICS_DIR/alerts.log" ]; then tail -n "$lines" "$METRICS_DIR/alerts.log"
+    else say "no alerts so far"; fi ;;
+  test-alert)
+    [ -n "$ALERT_CMD" ] || die "ALERT_CMD is not set in config.env"
+    printf 'bdus — test alert from %s\n' "$(hostname)" | bash -c "$ALERT_CMD" || die "ALERT_CMD failed"
+    ok "test alert sent — check that it arrived" ;;
+  -h|--help) usage ;;
+  *) usage; exit 2 ;;
+esac
