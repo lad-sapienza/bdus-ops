@@ -16,6 +16,7 @@ chk  "container-port firewall script"  "[ -x /usr/local/sbin/bdus-fw.sh ] || [ -
 chk  "container-port firewall enabled" "systemctl is-enabled --quiet bdus-fw.service || systemctl is-enabled --quiet bradypus-fw.service"
 chkw "DOCKER-USER has DROP rules"      "has_line 'sudo -n iptables -S DOCKER-USER || iptables -S DOCKER-USER' '-j DROP'"
 chkw "backup cron installed"           "[ -f /etc/cron.d/bdus-backup ] || [ -f /etc/cron.d/bradypus-backup ]"
+chkw "metrics cron installed"           "[ -f /etc/cron.d/bdus-metrics ]"
 chk  "restic present"                 "command -v restic"
 chk  "restic >= 0.17"                 "restic_ok_version"
 chk  "jq present"                     "command -v jq"

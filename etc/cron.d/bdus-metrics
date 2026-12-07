@@ -1,0 +1,10 @@
+# bdus-ops — one metrics sample of every instance every 5 minutes.
+#
+#   sudo cp <repo>/etc/cron.d/bdus-metrics /etc/cron.d/bdus-metrics
+#
+# Runs as the user that owns the deploy (adjust it, and the path to `bdus`, as for
+# bdus-backup). It prints nothing when all is well; failures go to the journal
+# (journalctl -t bdus-metrics).
+
+SHELL=/bin/bash
+*/5 * * * *  debian  /usr/local/bin/bdus metrics collect 2>&1 | logger -t bdus-metrics

@@ -61,6 +61,7 @@ bdus status
 | bundle a sqlite app folder for another server (laptop) | `bdus app pack ./X` → `scp` → `bdus app import` |
 | psql into prod | `bdus psql prod siti_scavo` |
 | check for drift | `bdus doctor` |
+| how has it been going | `bdus metrics report` (`--days 7`) — see "Metrics" |
 
 Full flag reference: "Command reference" below.
 
@@ -191,6 +192,43 @@ For the first days: `bdus status`, `docker stats`, and
 
 **Going back:** `bdus layout prod pair`. It puts back the previous memory limit
 and trusted proxies and runs `init`. No data restore is needed.
+
+### Metrics
+
+A sample of every instance each 5 minutes, kept as plain CSV on the server: is it
+answering and how fast, memory and CPU, requests and server errors, busy or
+killed PHP workers, restarts, backup age, disk and host load. Only numbers: no
+addresses, paths or user data.
+
+**Turn it on:**
+
+```bash
+sudo cp etc/cron.d/bdus-metrics /etc/cron.d/bdus-metrics   # check user and path first
+bdus metrics collect                                       # first sample, by hand
+bdus metrics report
+```
+
+**Look at it:** `bdus metrics report` (last day), `bdus metrics report prod --days 7`,
+`bdus metrics alerts`. The files are in `<BDUS_ROOT>/metrics/` (about 1 MB a month
+per instance; delete old months when you like), one column per measure, so any
+spreadsheet can chart them.
+
+**Alerts:** set `ALERT_CMD` in `config.env` (it receives the message on stdin),
+then `bdus metrics test-alert`. Without it, alerts are only written to
+`metrics/alerts.log`. One message when a problem appears, and one when a lasting
+one (down, memory, disk, backup) is gone:
+instance not answering (two samples in a row), api memory or disk above the
+threshold, backup older than `STALE_BACKUP_DAYS`, PHP workers all busy or out of
+memory, many 5xx answers. A message sent to an outside service (ntfy, a chat
+webhook) leaves your server: it holds the instance name and the problem.
+
+**The one thing it cannot tell you** is that the VM itself is down or unreachable:
+cron and alerts run on it. Check the public address from somewhere else too, for
+instance with an uptime service, or from the proxy VM:
+
+```bash
+*/5 * * * *  curl -fs --max-time 20 -o /dev/null https://<public-host>/api/new-app/status || <notify>
+```
 
 ### Restore
 
@@ -917,6 +955,11 @@ Shows or changes an instance's layout. It edits `INSTANCE_<n>_LAYOUT`,
 instance up and verifies the backup. The replaced values are kept in
 `<instance>/.layout-pair`. See "One container".
 
+### `bdus metrics collect | report [instance|all] [--days N] | alerts [--lines N] | test-alert`
+
+Samples, summary and alerts — see "Metrics". `config.env`: `METRICS_DIR`,
+`ALERT_CMD`, `ALERT_MEM_PCT`, `ALERT_DISK_PCT`, `ALERT_5XX`.
+
 ### `bdus cors list [instance|all]` · `add|remove <instance> <origin>... [--no-apply]`
 
 Manage the API's CORS allow-list (`BRADYPUS_CORS_ORIGIN`). In BraDypUS 5 CORS is
@@ -1298,7 +1341,7 @@ lib/common.sh       config load + helpers, sourced by every subcommand
 setup/host.sh       `bdus setup host`
 libexec/bdus-*      one file per subcommand (each prints its own --help)
 vendor/add-app.sh   copy of the BraDypUS repo helper, used by `bdus app add`
-etc/cron.d/         sample cron
+etc/cron.d/         sample cron (backup, metrics)
 config.env.example  copy to config.env
 ```
 

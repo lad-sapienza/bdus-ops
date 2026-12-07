@@ -64,6 +64,11 @@ Vector tiles (optional, per instance)
   serving tiles from geodata kept outside BraDypUS (e.g. QGIS) — see `app gis` above
   to attach an app to it, and README.md ("Vector tiles (Martin)") for the rest.
 
+Metrics
+  metrics collect         one sample per instance (cron: etc/cron.d/bdus-metrics)
+  metrics report [inst|all] [--days N]   typical and peak values (default: last day)
+  metrics alerts | test-alert            latest alerts; try ALERT_CMD
+
 Diagnostics
   doctor                  check the deploy invariants (.env perms, override, firewall rules,
                           bradypus-fw.service, cron, rsync target)
