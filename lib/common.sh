@@ -44,6 +44,7 @@ CONFIG_FILE="${BDUS_OPS_CONFIG:-$BDUS_OPS_DIR/config.env}"
 : "${INSTANCES:?config.env: INSTANCES}"
 : "${API_IMAGE:=ghcr.io/lad-sapienza/bdus-api}"
 : "${APP_IMAGE:=ghcr.io/lad-sapienza/bdus-app}"
+: "${SINGLE_IMAGE:=ghcr.io/lad-sapienza/bradypus}"
 : "${GHCR_YAML_REF:=v5}"
 : "${BDUS_VERSION:=latest}"
 : "${HEALTH_PATH:=/api/new-app/status}"
@@ -83,6 +84,15 @@ resolve_instances() {
 cfg_instance() {
   local var="INSTANCE_${1}_${2}"
   printf '%s' "${!var:-}"
+}
+
+# "pair" (default: api + frontend containers) or "single" (one container, service api)
+instance_layout() {
+  local l; l="$(cfg_instance "$1" LAYOUT)"
+  case "${l:-pair}" in
+    pair|single) printf '%s' "${l:-pair}" ;;
+    *) die "config.env: INSTANCE_${1}_LAYOUT must be 'pair' or 'single' (got '$l')" ;;
+  esac
 }
 
 # read a KEY= line from an instance's .env

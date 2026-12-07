@@ -14,7 +14,9 @@ Setup (one-time, needs sudo)
 
 Instances
   init <instance>         create /srv/bradypus/<instance> from config.env
-                          (bradypus.yml + .env + bdus.override.yml), pull, up, wait healthy
+                          (Compose file + .env + bdus.override.yml), pull, up, wait healthy;
+                          re-run to apply a change, e.g. INSTANCE_<n>_LAYOUT=single (one
+                          container) — see README.md ("One container")
   status                  one-screen health of every instance (exit != 0 if anything is wrong)
   update <inst|all> <ver> pull & switch to <ver>: checks the tag exists on GHCR, backs up
                           prod first, verifies the instance comes back, reverts the pin if not,
