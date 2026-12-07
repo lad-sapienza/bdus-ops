@@ -223,12 +223,46 @@ memory, many 5xx answers. A message sent to an outside service (ntfy, a chat
 webhook) leaves your server: it holds the instance name and the problem.
 
 **The one thing it cannot tell you** is that the VM itself is down or unreachable:
-cron and alerts run on it. Check the public address from somewhere else too, for
-instance with an uptime service, or from the proxy VM:
+cron and alerts run on it. For that, run [`etc/uptime/bdus-uptime.sh`](etc/uptime/bdus-uptime.sh)
+on **another** machine, for instance the proxy VM, as an ordinary user (no `sudo`,
+only `curl`):
 
 ```bash
-*/5 * * * *  curl -fs --max-time 20 -o /dev/null https://<public-host>/api/new-app/status || <notify>
+curl -fsSL -o ~/bdus-uptime.sh https://raw.githubusercontent.com/lad-sapienza/bdus-ops/main/etc/uptime/bdus-uptime.sh
 ```
+
+```bash
+chmod +x ~/bdus-uptime.sh
+```
+
+Write `~/bdus-uptime.conf`, with the public addresses and the same ntfy topic as
+`ALERT_CMD`, and keep it private (`chmod 600`):
+
+```bash
+URLS="https://<public-host>/api/new-app/status"
+NOTIFY_URL="https://ntfy.sh/<your-topic>"
+```
+
+```bash
+~/bdus-uptime.sh test     # a message must arrive
+```
+
+```bash
+~/bdus-uptime.sh && cat ~/.bdus-uptime/*    # "0 0" = answering
+```
+
+If that prints `1 0` while the site works in your browser, the machine cannot reach
+its own public name: add `CURL_OPTS="--resolve <public-host>:443:127.0.0.1"`.
+
+Then add to `crontab -e`:
+
+```bash
+*/5 * * * * $HOME/bdus-uptime.sh
+```
+
+It sends one message after two failures in a row and one when the site is back.
+If that machine, or the network in front of both, goes down, nothing is sent: only
+a service outside your network sees that.
 
 ### Restore
 
@@ -1342,6 +1376,7 @@ setup/host.sh       `bdus setup host`
 libexec/bdus-*      one file per subcommand (each prints its own --help)
 vendor/add-app.sh   copy of the BraDypUS repo helper, used by `bdus app add`
 etc/cron.d/         sample cron (backup, metrics)
+etc/uptime/         reachability check for another machine
 config.env.example  copy to config.env
 ```
 
