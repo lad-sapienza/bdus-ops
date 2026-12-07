@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# bdus layout [list]                                      show each instance's layout
+# bdus layout <instance> single [--proxy IP|none] [--mem SIZE] [--yes]
+# bdus layout <instance> pair   [--yes]
+#
+# single = one container (API + interface), pair = api + frontend. Same data, same
+# addresses. The command edits config.env and runs `bdus init`.
+#
+#   --proxy   address of the proxy in front of the instance (TRUSTED_PROXIES).
+#             Default: PROXY_ALLOW_IPS, when it holds exactly one address.
+#             `none` if nothing is in front.
+#   --mem     memory limit of the single container.
+#             Default: MEM_API + MEM_FRONT, rounded up to 128m.
+#   --yes     do not ask for confirmation
+#
+# Going to single takes a backup and verifies it first, and stops if either fails.
+# The values replaced are saved in <instance>/.layout-pair and put back by `pair`.
+set -euo pipefail
+# shellcheck disable=SC1091
+. "$BDUS_OPS_DIR/lib/common.sh"
+
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+# running_layout <instance> → single | pair | down  (from the containers, not config)
+running_layout() {
+  local s; s="$(dc "$1" ps --format '{{.Service}}' 2>/dev/null || true)"
+  if   printf '%s\n' "$s" | grep -x frontend >/dev/null; then printf 'pair'
+  elif printf '%s\n' "$s" | grep -x api      >/dev/null; then printf 'single'
+  else printf 'down'; fi
+}
+
+do_list() {
+  local i cfg run
+  for i in $INSTANCES; do
+    cfg="$(instance_layout "$i")"
+    if [ ! -f "$(instance_dir "$i")/.env" ]; then say "$i  $cfg  (not initialised)"; continue; fi
+    run="$(running_layout "$i")"
+    if [ "$cfg" = "$run" ]; then ok "$i  $cfg"
+    else warn "$i  config: $cfg, running: $run — apply with: bdus layout $i $cfg"; fi
+  done
+}
+
+# config_set VAR VALUE — replace the last assignment of VAR in config.env (or append it)
+config_set() {
+  local var="$1" value="$2" tmp
+  tmp="$(mktemp)"
+  LINE="$var=$value" VAR="$var" awk '
+    { lines[NR] = $0; t = $0; sub(/^[ \t]+/, "", t); if (index(t, ENVIRON["VAR"] "=") == 1) last = NR }
+    END {
+      for (i = 1; i <= NR; i++) print (i == last ? ENVIRON["LINE"] : lines[i])
+      if (!last) print ENVIRON["LINE"]
+    }' "$CONFIG_FILE" >"$tmp"
+  cat "$tmp" >"$CONFIG_FILE"     # keep config.env's inode and mode
+  rm -f "$tmp"
+}
+
+to_mib() {   # 768m → 768, 1g → 1024
+  case "$1" in
+    *[gG]) printf '%s' "$(( ${1%[gG]} * 1024 ))" ;;
+    *[mM]) printf '%s' "${1%[mM]}" ;;
+    *)     die "memory size must look like 768m or 1g (got '$1') — or pass --mem" ;;
+  esac
+}
+
+# ── arguments ───────────────────────────────────────────────────────────────
+inst=""; target=""; proxy=""; mem=""; yes=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --proxy)   proxy="${2:?}"; shift 2 ;;
+    --mem)     mem="${2:?}"; shift 2 ;;
+    --yes|-y)  yes=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*)        die "unknown option: $1" ;;
+    *)         if [ -z "$inst" ]; then inst="$1"; elif [ -z "$target" ]; then target="$1"; else die "extra arg: $1"; fi; shift ;;
+  esac
+done
+if [ -z "$inst" ] || [ "$inst" = list ]; then do_list; exit 0; fi
+instance_known "$inst" || die "unknown instance '$inst' (config INSTANCES=\"$INSTANCES\")"
+case "$target" in single|pair) ;; *) usage; exit 2 ;; esac
+d="$(instance_dir "$inst")"
+[ -f "$d/.env" ] || die "$inst is not initialised — run: bdus init $inst"
+
+current="$(instance_layout "$inst")"
+if [ "$current" = "$target" ] && [ "$(running_layout "$inst")" = "$target" ] && [ -z "$proxy$mem" ]; then
+  ok "$inst already runs as '$target' — nothing to do"; exit 0
+fi
+
+state="$d/.layout-pair"
+old_trusted="$(cfg_instance "$inst" TRUSTED_PROXIES)"
+old_mem="$(cfg_instance "$inst" MEM_API)"; old_mem="${old_mem:-1g}"
+
+# ── what will change ────────────────────────────────────────────────────────
+if [ "$target" = single ]; then
+  version="$(instance_version "$inst" || true)"; version="${version:-latest}"
+  image_tag_exists "$SINGLE_IMAGE" "$version" \
+    || die "$SINGLE_IMAGE:$version not found on the registry — update first (bdus update $inst <X.Y.Z>, 5.34.0 or later)"
+
+  if [ -z "$proxy" ]; then
+    # already single: keep what is there
+    if [ "$current" = single ] && [ -n "$old_trusted" ]; then proxy="$old_trusted"
+    else
+      # shellcheck disable=SC2086
+      set -- $PROXY_ALLOW_IPS
+      [ $# -eq 1 ] || die "cannot tell which address is the proxy (PROXY_ALLOW_IPS has $#) — pass --proxy <IP> (or --proxy none)"
+      proxy="$1"
+    fi
+  fi
+  [[ "$proxy" == none || "$proxy" =~ ^[0-9a-fA-F.:]+(/[0-9]+)?(,[0-9a-fA-F.:]+(/[0-9]+)?)*$ ]] \
+    || die "invalid --proxy '$proxy' (IP, IPv4 CIDR, comma-separated, or none)"
+
+  if [ -z "$mem" ]; then
+    if [ "$current" = single ]; then mem="$old_mem"
+    else
+      front="$(cfg_instance "$inst" MEM_FRONT)"
+      sum=$(( $(to_mib "$old_mem") + $(to_mib "${front:-192m}") ))
+      mem="$(( (sum + 127) / 128 * 128 ))m"
+    fi
+  fi
+  to_mib "$mem" >/dev/null
+  new_trusted="$proxy"; new_mem="$mem"
+else
+  [ -z "$proxy$mem" ] || die "--proxy and --mem go with 'single' only"
+  if [ -f "$state" ]; then
+    new_trusted="$(sed -n 's/^TRUSTED_PROXIES=//p' "$state")"
+    new_mem="$(sed -n 's/^MEM_API=//p' "$state")"
+  elif [ "$current" = single ]; then
+    # switched by hand: the default trust list covers the frontend container
+    new_trusted=""; new_mem="$old_mem"
+    warn "no saved values: TRUSTED_PROXIES will be emptied, MEM_API stays $old_mem"
+  else
+    new_trusted="$old_trusted"; new_mem="$old_mem"
+  fi
+fi
+
+say ""
+info "$inst: $current → $target   (config.env)"
+say "  INSTANCE_${inst}_LAYOUT=$target"
+say "  INSTANCE_${inst}_TRUSTED_PROXIES=$new_trusted"
+say "  INSTANCE_${inst}_MEM_API=$new_mem"
+say "  then: bdus init $inst  (a few seconds without the site)"
+say ""
+[ "$yes" -eq 1 ] || confirm "Proceed?" || { info "aborted — nothing changed"; exit 0; }
+
+# ── backup (only towards single: going back must not depend on it) ──────────
+if [ "$target" = single ]; then
+  "$BDUS_OPS_DIR/libexec/bdus-backup" "$inst" --reason "pre-layout-single" \
+    || die "backup failed — nothing changed"
+  "$BDUS_OPS_DIR/libexec/bdus-backup" verify "$inst" \
+    || die "backup verification failed — nothing changed"
+fi
+
+# ── apply ───────────────────────────────────────────────────────────────────
+# saved once, when leaving 'pair': a second run must not overwrite them
+if [ "$target" = single ] && [ "$current" = pair ]; then
+  printf 'TRUSTED_PROXIES=%s\nMEM_API=%s\n' "$old_trusted" "$old_mem" > "$state"
+fi
+
+cp -p "$CONFIG_FILE" "$CONFIG_FILE.bak"
+config_set "INSTANCE_${inst}_LAYOUT" "$target"
+config_set "INSTANCE_${inst}_TRUSTED_PROXIES" "$new_trusted"
+config_set "INSTANCE_${inst}_MEM_API" "$new_mem"
+ok "config.env updated (previous copy: $CONFIG_FILE.bak)"
+
+if ! "$BDUS_OPS_DIR/libexec/bdus-init" "$inst"; then
+  cp -p "$CONFIG_FILE.bak" "$CONFIG_FILE"
+  die "init failed — config.env restored. Check 'bdus status'; to re-apply the previous layout: bdus init $inst"
+fi
+
+if ! wait_health "$inst" 30; then
+  bad "$inst does not answer. Logs: bdus logs $inst --tail 50"
+  [ "$target" = single ] && die "to go back: bdus layout $inst pair"
+  exit 1
+fi
+
+ok "$inst now runs as '$target'"
+if [ "$target" = single ]; then
+  say "Check it through the public address (README.md \"One container\"). To go back: bdus layout $inst pair"
+fi

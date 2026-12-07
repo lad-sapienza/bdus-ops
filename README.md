@@ -52,7 +52,7 @@ bdus status
 | back up now | `bdus backup all` |
 | new release 5.4.8 | `bdus tags` → `bdus update all 5.4.8` (also upgrades every app) |
 | apps waiting for an upgrade | `bdus app upgrade prod --dry-run` → `bdus app upgrade prod` |
-| switch to one container | see "One container" |
+| switch to one container, or back | `bdus layout prod single` / `pair` — see "One container" |
 | restore prod (latest) | `bdus restore prod` |
 | add an app | `bdus app add prod --name X --engine pgsql --email …` |
 | convert sqlite app to pgsql | `bdus app to-pgsql prod X` |
@@ -158,34 +158,28 @@ bdus status                # all green before going on
 df -h                      # keep a few GB free: large transfers are buffered on disk
 ```
 
-**2. Edit `config.env`**, for the instance you switch:
+**2. Switch** (the site is down for a few seconds):
 
 ```bash
-INSTANCE_prod_LAYOUT=single
-INSTANCE_prod_TRUSTED_PROXIES=<IP of the proxy VM>   # required
-INSTANCE_prod_MEM_API=1280m                          # old MEM_API + MEM_FRONT, rounded up
-```
-
-**3. Switch** (the site is down for a few seconds):
-
-```bash
-bdus backup prod
-bdus backup verify prod    # stop here if it fails
-bdus init prod
-bdus status
+bdus layout prod single
 bdus doctor
 ```
+
+The command shows what it will change in `config.env` and asks before going on:
+the proxy address (taken from `PROXY_ALLOW_IPS` when it holds one address,
+otherwise pass `--proxy <IP>`) and the memory limit (`MEM_API` + `MEM_FRONT`,
+rounded up; `--mem` to change it). It then takes a backup, verifies it, and runs
+`bdus init prod`.
 
 The outer proxy keeps the same address and port. It must already send
 `X-Forwarded-For` and `X-Forwarded-Proto` (see "Opening to the internet").
 
-**4. Check**, through the public address:
+**3. Check**, through the public address:
 
 - log in; in the browser's developer tools the cookie `bdus_s_<app>` is **Secure**;
 - `bdus logs prod --tail 20`: on the request lines that end with the browser name,
   the first field is the proxy VM's address. If it is another one (for instance a
-  `172.…` Docker gateway), put *that* one in `TRUSTED_PROXIES` and run
-  `bdus init prod` again;
+  `172.…` Docker gateway), run `bdus layout prod single --proxy <that one>`;
 - open a record with images and a map; reload a page deep inside the app;
 - upload a large file and download it; download an app backup;
 - `docker stats --no-stream`: memory well below the limit.
@@ -195,9 +189,8 @@ For the first days: `bdus status`, `docker stats`, and
 `server reached pm.max_children` warning means that all 20 PHP workers were busy. Nginx lines saying a response was
 `buffered to a temporary file` are normal for large downloads.
 
-**Going back:** set `INSTANCE_prod_LAYOUT=pair`, empty `INSTANCE_prod_TRUSTED_PROXIES`
-(the `frontend` container must be trusted too, and the default covers it), restore
-`INSTANCE_prod_MEM_API`, then `bdus init prod`. No data restore is needed.
+**Going back:** `bdus layout prod pair`. It puts back the previous memory limit
+and trusted proxies and runs `init`. No data restore is needed.
 
 ### Restore
 
@@ -915,6 +908,14 @@ Removes a single app. Irreversible.
    app's entry from `martin-config.yaml` by hand if it had one.
 
 No restart.
+
+### `bdus layout [list]` · `<instance> single [--proxy IP|none] [--mem SIZE] [--yes]` · `<instance> pair`
+
+Shows or changes an instance's layout. It edits `INSTANCE_<n>_LAYOUT`,
+`_TRUSTED_PROXIES` and `_MEM_API` in `config.env` (previous copy:
+`config.env.bak`) and runs `bdus init`. Towards `single` it first backs the
+instance up and verifies the backup. The replaced values are kept in
+`<instance>/.layout-pair`. See "One container".
 
 ### `bdus cors list [instance|all]` · `add|remove <instance> <origin>... [--no-apply]`
 
