@@ -170,6 +170,7 @@ INSTANCE_prod_MEM_API=1280m                          # old MEM_API + MEM_FRONT, 
 
 ```bash
 bdus backup prod
+bdus backup verify prod    # stop here if it fails
 bdus init prod
 bdus status
 bdus doctor
