@@ -1168,8 +1168,20 @@ sudo certbot --nginx -d bdus.lad-sapienza.it -d demo.bdus.lad-sapienza.it
 `certbot --nginx` injects the `:443` blocks itself; replace both files with
 the final version below, keeping the 4 `# managed by Certbot` lines (that's
 what `certbot renew` looks for). `X-Forwarded-Proto https` is required —
-OAuth login behind the proxy depends on it. `limit_req` exists because
-BraDypUS itself has no login throttling.
+OAuth login behind the proxy depends on it.
+
+- **`proxy_read_timeout 900s`**: a large import (BraDypUS ≥ 5.34.1) answers only
+  when it is done. With a shorter timeout the browser shows an error while the
+  server may still finish and save. `client_max_body_size` does not need to grow:
+  imports arrive in 8 MB pieces.
+- **`limit_req`** stops abuse before PHP, on top of BraDypUS's own limits
+  (failed logins, API keys). The location must match `/<app>/api/…` as well as
+  `/api/…`: since BraDypUS 5.9.0 almost every call has the application first.
+  The burst is generous because a page of thumbnails is many API requests at
+  once, and people behind one NAT share the allowance. Try it on demo first.
+
+Changing this on the proxy VM: edit both vhosts, then
+`sudo nginx -t && sudo systemctl reload nginx`.
 
 ```nginx
 # /etc/nginx/sites-available/bdus-prod
@@ -1190,14 +1202,14 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 100m;            # >= PHP's post_max_size (72M)
 
-    location /api/ {
-        limit_req zone=bdus_api burst=40 nodelay;
+    location ~ ^/(?:[^/]+/)?api/ {
+        limit_req zone=bdus_api burst=200 nodelay;
         proxy_pass http://192.168.4.39:8081;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-        proxy_read_timeout 120s;
+        proxy_read_timeout 900s;
     }
     location / {
         proxy_pass http://192.168.4.39:8081;
@@ -1205,7 +1217,7 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-        proxy_read_timeout 120s;
+        proxy_read_timeout 900s;
     }
 }
 ```
