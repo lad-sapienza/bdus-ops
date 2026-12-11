@@ -583,7 +583,7 @@ on GitHub, no token needed; override with `BDUS_REPO_URL`), newest first —
 default 1, `--latest 5` for the last five. Output is bare versions on stdout,
 so `bdus update all $(bdus tags)` can't be mistyped.
 
-### `bdus update <instance|all> <X.Y.Z> [--yes] [--no-backup] [--no-migrate]`
+### `bdus update <instance|all> <X.Y.Z> [--yes] [--no-backup] [--no-migrate] [--no-prune]`
 
 1. Aborts unless the `<ver>` images used by the targeted instances exist on GHCR
    (`docker manifest inspect`): `API_IMAGE` and `APP_IMAGE` with two containers,
@@ -604,6 +604,12 @@ so `bdus update all $(bdus tags)` can't be mistyped.
      upgrade (v4 → v5) is only reported.
 3. `--yes` skips the confirmation asked before every instance (all but the first
    when the target is `all`).
+4. after a successful run that changed at least one instance, **removes the old
+   images** of `API_IMAGE`, `APP_IMAGE` and `SINGLE_IMAGE` (skip with
+   `--no-prune`). Kept: the version of every instance and the ones just replaced,
+   so a rollback needs no download. Only version tags are removed; other images
+   on the host (PostGIS, Martin…) are left alone. Without this every release
+   stays on disk.
 
 A release can add DB **migrations**. Without the step above an app stays
 "upgrade pending" until an administrator logs in and confirms, and until then
