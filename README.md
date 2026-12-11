@@ -130,6 +130,14 @@ bdus update all 5.4.9           # verifies the tag on GHCR, backs up each instan
                                 #   then upgrades every app (pending migrations)
 ```
 
+`all` follows the order of `INSTANCES` in `config.env`, so with `prod demo` the
+demo is not a trial run for prod. To try a release on the demo first:
+
+```bash
+bdus update demo 5.4.9
+bdus update all 5.4.9           # skips demo, already there
+```
+
 Apps are upgraded as part of the update, with no administrator involved. To see
 what is pending, or to redo it by hand: `bdus app upgrade prod --dry-run`,
 `bdus app upgrade prod`.
@@ -580,7 +588,8 @@ so `bdus update all $(bdus tags)` can't be mistyped.
 1. Aborts unless the `<ver>` images used by the targeted instances exist on GHCR
    (`docker manifest inspect`): `API_IMAGE` and `APP_IMAGE` with two containers,
    `SINGLE_IMAGE` with one.
-2. For each instance in `INSTANCES` order (so `demo` before `prod`):
+2. For each instance in `INSTANCES` order (with `INSTANCES="prod demo"`, as in
+   `config.env.example`, `prod` goes **first**):
    - `bdus backup <instance>` first (skip with `--no-backup`), tagged
      `reason:pre-update_<from>-to-<to>`
    - `sed` `BDUS_VERSION` in `.env`, `docker compose pull`, `up -d`
