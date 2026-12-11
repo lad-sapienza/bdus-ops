@@ -382,13 +382,10 @@ if [ "$martin" = 1 ] || [ -n "$postgres_port" ]; then
     if [ ! -f "$tls_crt" ]; then
       # Generated INSIDE the already-running container rather than on the
       # host: initdb refuses to run against a non-empty PGDATA (verified),
-      # so nothing can be pre-placed there before postgres's first boot, and
-      # a self-signed file created on the host would be owned by the host
-      # operator's own uid, which Postgres's own permission check rejects
-      # (it only accepts 0600 owned by the running user, or 0640 owned by
-      # root with group-read — verified against the Postgres docs).
-      # `exec` (no -u) runs as root, not the postgres uid (verified) — so we
-      # lean on the root-owned/0640/group-postgres form instead of chmod 600.
+      # so nothing can be pre-placed there before postgres's first boot.
+      # The key must be postgres:postgres 0600: the image's entrypoint chowns
+      # everything under PGDATA to postgres at each start, and Postgres
+      # refuses a group-readable key unless root owns it.
       # openssl isn't in the postgis/postgis image either (verified); install
       # it on demand.
       dc "$inst" exec -T postgres sh -c '
@@ -399,8 +396,8 @@ if [ "$martin" = 1 ] || [ -n "$postgres_port" ]; then
           -keyout /var/lib/postgresql/data/tls/server.key \
           -out    /var/lib/postgresql/data/tls/server.crt \
           -subj "/CN='"$inst"'-postgres" 2>/dev/null
-        chown root:postgres /var/lib/postgresql/data/tls/server.key
-        chmod 640 /var/lib/postgresql/data/tls/server.key
+        chown postgres:postgres /var/lib/postgresql/data/tls/server.key
+        chmod 600 /var/lib/postgresql/data/tls/server.key
         chmod 644 /var/lib/postgresql/data/tls/server.crt
       '
       ok "  Postgres TLS cert generated (self-signed, 10y)"
