@@ -418,6 +418,10 @@ if [ "$martin" = 1 ] || [ -n "$postgres_port" ]; then
 
   if [ "$martin" = 1 ]; then
     pguser="$(env_get "$inst" POSTGRES_USER || echo bdus)"
+    # Martin asks every database it connects to for its PostGIS version, this
+    # one included; a cluster first initialised without PostGIS lacks it here.
+    dc "$inst" exec -T postgres psql -U "$pguser" -d postgres -v ON_ERROR_STOP=1 -c \
+      "CREATE EXTENSION IF NOT EXISTS postgis" >/dev/null
     dc "$inst" exec -T postgres psql -U "$pguser" -d postgres -v ON_ERROR_STOP=1 -c \
       "CREATE OR REPLACE FUNCTION public.bdus_martin_bootstrap(z integer, x integer, y integer, query_params json) RETURNS bytea AS \$\$ SELECT NULL::bytea \$\$ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;" \
       >/dev/null
