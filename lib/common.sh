@@ -137,6 +137,30 @@ martin_health() {   # martin_health <instance> → 0 if Martin answers /health
   curl -fs --max-time 5 -o /dev/null "http://${hp}/health"
 }
 
+# The read-only link with the proxy VM. INSTANCE_<n>_PUBLIC_HOST names the instance's public
+# address; asking the health endpoint THROUGH that name proves DNS, TLS, the proxy's vhost and
+# the backend line up. It changes nothing; when it fails it prints the command that fixes it.
+public_name_check() {   # public_name_check <instance>
+  local i="$1" ph port
+  ph="$(cfg_instance "$i" PUBLIC_HOST)"; port="$(cfg_instance "$i" PORT)"
+  if [ -z "$ph" ]; then
+    say "  (INSTANCE_${i}_PUBLIC_HOST not set in config.env — the public name is not checked)"
+    return 0
+  fi
+  if ! printf '%s' "$ph" | grep -Eq '^[A-Za-z0-9.-]+$'; then
+    warn "  INSTANCE_${i}_PUBLIC_HOST='$ph' is not a host name"
+    return 0
+  fi
+  if curl -fsS -m 10 -o /dev/null "https://${ph}${HEALTH_PATH}" 2>/dev/null; then
+    ok "  public name $ph answers through the proxy"
+  else
+    warn "  public name $ph does not answer ${HEALTH_PATH}"
+    say  "      not published yet?  on the proxy VM:  proxy add $ph ${port:-<ip:port>} --apply"
+    say  "      published but failing?  here: bdus logs $i  ·  on the proxy VM: proxy check"
+    say  "      fine in a browser but not here?  this VM may not reach the proxy's public address"
+  fi
+}
+
 instance_project() { env_get "$1" COMPOSE_PROJECT_NAME; }
 instance_version() { env_get "$1" BDUS_VERSION; }
 backup_dir()       { printf '%s/backups' "$(instance_dir "$1")"; }

@@ -1073,7 +1073,7 @@ instance: dir + `.env` (perms `600`) + `bdus.override.yml`, compose config valid
 `api` running, `data/projects/` present, with one container the right Compose file
 and the trusted proxy, restic repo initialised + `repo.key`
 `600`, Postgres accepting connections **and** its data actually readable
-(if enabled), `gis-data/` present + Martin healthy (if enabled). Some host checks need passwordless `sudo` for `iptables`/`ufw`;
+(if enabled), `gis-data/` present + Martin healthy (if enabled), and — when `INSTANCE_<n>_PUBLIC_HOST` is set — that the instance's health endpoint answers **through its public name** (a warning, not a failure: it proves the proxy's DNS, TLS, vhost and backend line up, and prints the `proxy add` command when the name is not published yet). Some host checks need passwordless `sudo` for `iptables`/`ufw`;
 they degrade to warnings otherwise.
 
 Postgres gets two separate checks, not one: `pg_isready` only confirms the
@@ -1105,6 +1105,7 @@ to open that same catalog file — it would have caught this immediately.
 | `INSTANCE_<n>_ALLOW_NEW_APP` | `0` (prod) or `1` (demo/edu) |
 | `INSTANCE_<n>_CORS_ORIGIN` | optional: sets the API's `BRADYPUS_CORS_ORIGIN` — one or more allowed origins, **space-separated** (exact match, no wildcard). Quote it in `config.env` when it contains a space. Empty (default) leaves it unset (no CORS headers). Baked into `bdus.override.yml`, so a plain `bdus init <instance>` re-run picks up a change |
 | `INSTANCE_<n>_TRUSTED_PROXIES` | **required with `LAYOUT=single`** (the proxy's IP, or `none`), otherwise optional: sets the API's `BRADYPUS_TRUSTED_PROXIES` — comma-separated IPs / IPv4 CIDRs of the proxies in front of the API, whose `X-Forwarded-For` is believed for the per-address **rate limits** (API keys, failed logins; HTTP 429). With two containers, empty (default) keeps the private ranges set by `bradypus.yml` (`10/8`, `172.16/12`, `192.168/16`), which cover the frontend container and a proxy VM on the LAN — no manual step. The outer nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for`. Baked into `bdus.override.yml` |
+| `INSTANCE_<n>_PUBLIC_HOST` | optional: the instance's public host name on the proxy VM. `bdus doctor` asks `HEALTH_PATH` through it (a warning if it does not answer) and prints the `proxy add …` command for the proxy VM. Read-only |
 | `INSTANCE_<n>_ACCENT_INSENSITIVE` | `1` makes the API's text search ignore accents and case (`BRADYPUS_ACCENT_INSENSITIVE`), `0` leaves it off. Empty (default): `1` when `POSTGRES=1`, else `0`. Needs api image ≥ 5.26. On pgsql apps it relies on the `unaccent` extension: `bdus app add` / `import` enable it, `bdus app unaccent <instance> [app]` does it for apps created earlier. Baked into `bdus.override.yml` (a plain `bdus init <instance>` re-run picks up a change) |
 | `INSTANCE_<n>_MEM_API` / `_MEM_FRONT` | container memory limits (`single`: only `MEM_API`) |
 | `INSTANCE_<n>_MARTIN` | `1` adds a Martin (vector tile) service — requires `POSTGRES=1` |
@@ -1162,8 +1163,12 @@ real, reachable hostname.
 
 ## Opening to the internet
 
-None of this is automated by `bdus-ops` — the proxy VM and DNS are managed by
-hand, deliberately kept separate from the app VM's own tooling. The app's own
+None of this is automated by `bdus-ops` — the proxy VM and DNS are deliberately kept
+separate from the app VM's own tooling. The proxy has a toolbox of its own, `proxy-ops`
+(kept private), with the list of every site it publishes and a `proxy add <name> <ip:port>
+--apply` that does the steps below; `bdus doctor` is the only link, and read-only: set
+`INSTANCE_<n>_PUBLIC_HOST` and it checks the instance through its public name. The steps
+below are the same by hand. The app's own
 hostnames are mandatory (step 1–2 below); Martin's and Postgres's are optional
 add-ons on top of their own opt-in flags (see "Resources on the machine").
 
