@@ -22,7 +22,8 @@ Instances
   status                  one-screen health of every instance (exit != 0 if anything is wrong)
   update <inst|all> <ver> pull & switch to <ver>: checks the tag exists on GHCR, backs up
                           prod first, verifies the instance comes back, reverts the pin if not,
-                          then upgrades every app's schema (--no-migrate to skip)
+                          then upgrades every app's schema (--no-migrate to skip) and
+                          removes old BraDypUS images (--no-prune to keep them)
   tags [--latest N]       latest release tag(s) of BraDypUS on GitHub, newest first (default 1) —
                           so you don't mistype the version for `update` (`bdus update all $(bdus tags)`)
   start | stop | restart <inst|all>
