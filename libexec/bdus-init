@@ -197,6 +197,10 @@ if [ "$martin" = 1 ] && [ ! -f "$d/martin-config.yaml" ]; then
 # - connection_string: postgres://<app>_martin:<password>@postgres:5432/<app>
 #   auto_publish:
 #     from_schemas: [gis]
+#     tables:
+#       source_id_format: "<app>.{table}"     # one catalog for all apps:
+#     functions:                              # the prefix keeps names apart
+#       source_id_format: "<app>.{function}"  # (and lets the proxy gate them)
 #
 # styles.paths (add once an app has styles to serve):
 #   - /gis-data/<app>/styles

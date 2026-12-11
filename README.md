@@ -490,7 +490,16 @@ below the permanent bootstrap placeholder, scoped to `<app>_martin`:
   - connection_string: postgres://siti_scavo_martin:<password>@postgres:5432/siti_scavo
     auto_publish:
       from_schemas: [gis]
+      tables:
+        source_id_format: "siti_scavo.{table}"
+      functions:
+        source_id_format: "siti_scavo.{function}"
 ```
+
+One Martin serves the whole instance, with a single catalog: source names are
+otherwise just the table names, so two apps could collide. The `<app>.` prefix
+keeps them apart (it is naming, not access control — see the Basic Auth note
+under "Opening to the internet"). Name style files after the app too.
 
 Martin re-reads its config on its own (`reload_interval`, 10 min default) —
 no restart required (`docker compose restart martin` if you don't want to
@@ -1320,6 +1329,27 @@ raster-tile service (`rtiles`) without the two ever colliding.
 >     auth_basic           "Martin";
 >     auth_basic_user_file /etc/nginx/.htpasswd-vtiles-prod;
 > ```
+>
+> To protect **one app only**, leave `location /` open and add these *above*
+> it, in this order (needs the `<app>.` source prefix, see "Vector tiles
+> (Martin)"):
+>
+> ```nginx
+>     # a URL may combine sources (/a.x,b.y/…): refuse, or one app's name in
+>     # front would open another's protected layer
+>     location ~ , { return 404; }
+>     location ~ ^/(siti_scavo\.|style/siti_scavo) {
+>         auth_basic           "siti_scavo";
+>         auth_basic_user_file /etc/nginx/.htpasswd-vtiles-siti_scavo;
+>         proxy_pass http://192.168.4.39:8091;
+>         proxy_set_header Host $host;
+>         proxy_set_header X-Forwarded-Proto https;
+>     }
+> ```
+>
+> `/catalog` stays public and lists every layer name. Martin 1.15.0 has no
+> option to turn it off; to hide it from outside, add to the same server block
+> `location = /catalog { return 404; }` (it still answers on the app VM).
 >
 > A MapLibre/QGIS client consuming the tiles then needs the credentials in
 > the URL (`https://martin_user:pass@vtiles.bdus.lad-sapienza.it/…`) or an
