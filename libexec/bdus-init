@@ -223,8 +223,15 @@ fi
 # otherwise the first write below would momentarily drop the `command:` line,
 # and Compose would recreate the postgres container on every `bdus init`
 # re-run even when nothing actually changed.
+# PGDATA is 0700 and owned by the container's postgres user, so a plain
+# `[ -f ]` run by a non-root operator never sees the cert (and a new one would
+# be generated, restarting postgres, on every run). Look from a container.
+tls_cert_exists() {
+  docker run --rm -v "$d/data/pgdata:/pg:ro" --entrypoint test \
+    "$POSTGRES_IMAGE" -f /pg/tls/server.crt
+}
 postgres_ssl_cmd=""
-if [ -n "$postgres_port" ] && [ -f "$d/data/pgdata/tls/server.crt" ]; then
+if [ -n "$postgres_port" ] && tls_cert_exists; then
   postgres_ssl_cmd='["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/var/lib/postgresql/data/tls/server.crt", "-c", "ssl_key_file=/var/lib/postgresql/data/tls/server.key"]'
 fi
 write_override() {
@@ -378,8 +385,7 @@ if [ "$martin" = 1 ] || [ -n "$postgres_port" ]; then
   wait_pg_ready
 
   if [ -n "$postgres_port" ]; then
-    tls_crt="$d/data/pgdata/tls/server.crt"
-    if [ ! -f "$tls_crt" ]; then
+    if [ -z "$postgres_ssl_cmd" ]; then
       # Generated INSIDE the already-running container rather than on the
       # host: initdb refuses to run against a non-empty PGDATA (verified),
       # so nothing can be pre-placed there before postgres's first boot.
