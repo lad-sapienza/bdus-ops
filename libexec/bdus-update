@@ -3,7 +3,7 @@
 #
 #   1. verifies on GHCR the <ver> images that the targeted instances use
 #      (API_IMAGE + APP_IMAGE with two containers, SINGLE_IMAGE with one)
-#   2. per instance, in INSTANCES order (demo before prod):
+#   2. per instance, in INSTANCES order (config.env; "prod demo" = prod first):
 #        - backup (skipped for --no-backup; always kept for pg instances)
 #        - set BDUS_VERSION in .env, `docker compose pull`, `up -d`
 #        - poll health; on failure revert the .env pin and `up -d`, then stop
