@@ -780,6 +780,10 @@ This only provisions the *role* — actually serving tiles still needs a manual
 `postgres:` entry in `martin-config.yaml` (see "Vector tiles (Martin)"
 above), since that file stays hand-maintained by design.
 
+It never edits `config.env` either: `MARTIN` and `POSTGRES_PORT` apply to the
+whole instance and open ports. It warns if Martin is off for the instance or,
+with `--write`, if Postgres isn't published.
+
 ### `bdus app to-pgsql <instance> <app> [--yes]`
 
 Converts a live sqlite app to pgsql in place — same app name, same URL,

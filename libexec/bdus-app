@@ -345,6 +345,15 @@ gis_enable() {   # gis_enable <instance> <app> <want_write:0|1>
   fi
 
   info "  to actually serve tiles, add a postgres: entry to martin-config.yaml — see README.md"
+
+  # Warn only: these are instance-wide (every app of "$inst") and open ports on
+  # the network, so config.env stays the operator's to edit.
+  if ! instance_has_martin "$inst"; then
+    warn "Martin is off on '$inst' — for tiles set INSTANCE_${inst}_MARTIN=1 and INSTANCE_${inst}_MARTIN_PORT in config.env, then: bdus init $inst"
+  fi
+  if [ "$want_write" -eq 1 ] && [ -z "$(cfg_instance "$inst" POSTGRES_PORT)" ]; then
+    warn "Postgres is not published on '$inst', so QGIS can't reach ${gis_user} — set INSTANCE_${inst}_POSTGRES_PORT in config.env, then: bdus init $inst"
+  fi
 }
 
 case "$action" in
