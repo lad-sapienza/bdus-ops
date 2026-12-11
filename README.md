@@ -427,7 +427,7 @@ Creates `$BDUS_ROOT/<instance>/` from the `INSTANCE_<instance>_*` keys in
   the bind mounts above, the optional `BRADYPUS_CORS_ORIGIN` from
   `INSTANCE_<n>_CORS_ORIGIN`, the optional `BRADYPUS_TRUSTED_PROXIES` from
   `INSTANCE_<n>_TRUSTED_PROXIES`, and — when `INSTANCE_<n>_POSTGRES=1` — a
-  `postgis/postgis:16-3.4-alpine` service instead of plain `postgres`; any
+  `postgis/postgis:16-3.5-alpine` service instead of plain `postgres`; any
   database can `CREATE EXTENSION postgis` or not, at no cost either way)
 - when `INSTANCE_<n>_MARTIN=1` (requires `POSTGRES=1`): adds the `martin`
   service, `gis-data/` (bind mount for styles/sprites/fonts, mounted only into
@@ -528,6 +528,18 @@ but joins/views between BraDypUS's own tables and `gis` stay native (a
 separate database would need `postgres_fdw`/`dblink`), and the existing
 `bdus backup`/`app export`/`app import` already operate at database
 granularity, so `gis` rides along for free.
+
+#### Upgrading PostGIS and Martin
+
+Both image versions are pinned in `libexec/bdus-init`; a `bdus init <instance>`
+after `git pull` applies them. Postgres restarts, so every pgsql app of the
+instance is briefly down: back up first. `init` then updates the PostGIS
+extension in each database that has it (`postgis_extensions_upgrade()`).
+
+Martin 2.x needs PostgreSQL 15+, PostGIS 3.5+ and an x86-64-v3 CPU
+(`grep -q avx2 /proc/cpuinfo`). Its image runs unprivileged and has no shell:
+`bdus init` runs it as the owner of `martin-config.yaml`, so that file can stay
+private, and `status`/`doctor` ask `/health` from the host.
 
 #### TLS on the published Postgres port
 
@@ -1347,7 +1359,7 @@ raster-tile service (`rtiles`) without the two ever colliding.
 >     }
 > ```
 >
-> `/catalog` stays public and lists every layer name. Martin 1.15.0 has no
+> `/catalog` stays public and lists every layer name. Martin has no
 > option to turn it off; to hide it from outside, add to the same server block
 > `location = /catalog { return 404; }` (it still answers on the app VM).
 >

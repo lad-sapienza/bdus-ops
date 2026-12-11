@@ -55,7 +55,7 @@ for i in $INSTANCES; do
   fi
   if instance_has_martin "$i"; then
     chk "  gis-data present"            "[ -d '$d/gis-data' ]"
-    chk "  martin healthy"              "dc '$i' exec -T martin wget -q -O /dev/null http://localhost:3000/health"
+    chk "  martin healthy"              "martin_health '$i'"
   fi
 done
 

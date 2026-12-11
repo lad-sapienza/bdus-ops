@@ -30,8 +30,8 @@ set -euo pipefail
 # reading it inside the image), same idea as bdus-api's own entrypoint doing
 # `chown -R www-data ... projects`. Martin's image has no USER directive
 # either (runs as root) so gis-data needs no ownership handling at all.
-POSTGRES_IMAGE=postgis/postgis:16-3.4-alpine
-MARTIN_IMAGE=ghcr.io/maplibre/martin:1.15.0
+POSTGRES_IMAGE=postgis/postgis:16-3.5-alpine
+MARTIN_IMAGE=ghcr.io/maplibre/martin:2.1.0
 
 inst=""; version="$BDUS_VERSION"; force=0
 while [ $# -gt 0 ]; do
@@ -327,6 +327,9 @@ EOF
     cat <<EOF
   martin:
     image: ${MARTIN_IMAGE}
+    # the image's own user (65532) couldn't read a config kept private for the
+    # database passwords in it: run as whoever owns that file
+    user: "$(stat -c '%u:%g' "$d/martin-config.yaml")"
     command: ["--config", "/martin-config.yaml"]
     environment:
       POSTGRES_USER: \${POSTGRES_USER:-bdus}
@@ -376,17 +379,37 @@ fi
 wait_pg_ready() {
   local pguser; pguser="$(env_get "$inst" POSTGRES_USER || echo bdus)"
   local n=0
-  until dc "$inst" exec -T postgres pg_isready -U "$pguser" >/dev/null 2>&1; do
+  # over TCP: on first boot the image runs a temporary, socket-only server
+  until dc "$inst" exec -T postgres pg_isready -h 127.0.0.1 -U "$pguser" >/dev/null 2>&1 </dev/null; do
     n=$((n + 2)); [ "$n" -lt 60 ] || die "postgres did not become ready"
     sleep 2
   done
 }
 
-if [ "$martin" = 1 ] || [ -n "$postgres_port" ]; then
+# A newer image brings a newer PostGIS library; each database keeps the old SQL
+# objects until its extension is updated. Silent when there is nothing to do.
+upgrade_postgis() {
+  local pguser db dbs old
+  pguser="$(env_get "$inst" POSTGRES_USER || echo bdus)"
+  dbs="$(dc "$inst" exec -T postgres psql -U "$pguser" -d postgres -v ON_ERROR_STOP=1 -tAc \
+    "SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1" </dev/null)"
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    old="$(dc "$inst" exec -T postgres psql -U "$pguser" -d "$db" -v ON_ERROR_STOP=1 -tAc \
+      "SELECT e.extversion FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'postgis' AND e.extversion <> a.default_version" </dev/null)"
+    [ -n "$old" ] || continue
+    dc "$inst" exec -T postgres psql -U "$pguser" -d "$db" -v ON_ERROR_STOP=1 -q -c \
+      "SELECT postgis_extensions_upgrade()" </dev/null >/dev/null
+    ok "  PostGIS upgraded from $old in database '$db'"
+  done <<<"$dbs"
+}
+
+if [ "$pg" = 1 ]; then
   # postgres must be up before martin (or its first boot crash-loops on "no
   # tile sources found") and before we can generate a TLS cert inside it.
   dc "$inst" up -d postgres
   wait_pg_ready
+  upgrade_postgis
 
   if [ -n "$postgres_port" ]; then
     if [ -z "$postgres_ssl_cmd" ]; then

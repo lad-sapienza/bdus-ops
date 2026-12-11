@@ -130,6 +130,13 @@ instance_has_martin() {   # 0 if this instance runs Martin (vector tiles)
   printf '%s\n' "$svcs" | grep -qx martin
 }
 
+# Asked from the host: the Martin image has no shell to run a check inside it.
+martin_health() {   # martin_health <instance> → 0 if Martin answers /health
+  local hp; hp="$(env_get "$1" MARTIN_PORT || true)"
+  [ -n "$hp" ] || return 2
+  curl -fs --max-time 5 -o /dev/null "http://${hp}/health"
+}
+
 instance_project() { env_get "$1" COMPOSE_PROJECT_NAME; }
 instance_version() { env_get "$1" BDUS_VERSION; }
 backup_dir()       { printf '%s/backups' "$(instance_dir "$1")"; }
