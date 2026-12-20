@@ -131,8 +131,11 @@ instance_has_martin() {   # 0 if this instance runs Martin (vector tiles)
 }
 
 # Asked from the host: the Martin image has no shell to run a check inside it.
-martin_health() {   # martin_health <instance> → 0 if Martin answers /health
-  local hp; hp="$(env_get "$1" MARTIN_PORT || true)"
+# With an app: that app's own Martin (MARTIN_<APP>_PORT); without: the old shared one (MARTIN_PORT).
+martin_health() {   # martin_health <instance> [app] → 0 if Martin answers /health
+  local hp key="MARTIN_PORT"
+  [ -z "${2:-}" ] || key="MARTIN_$(martin_key "$2")_PORT"
+  hp="$(env_get "$1" "$key" || true)"
   [ -n "$hp" ] || return 2
   curl -fs --max-time 5 -o /dev/null "http://${hp}/health"
 }
@@ -267,3 +270,7 @@ valid_semver() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 
 # ── secrets ─────────────────────────────────────────────────────────────────
 gen_pw() { openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+# ── per-app Martin (vector tiles) ───────────────────────────────────────────
+# shellcheck disable=SC1091
+. "$BDUS_OPS_DIR/lib/martin.sh"

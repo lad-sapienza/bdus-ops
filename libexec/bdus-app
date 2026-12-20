@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bdus app add       <instance> --name <slug> --engine sqlite|pgsql --email <admin> [--db-name X] [--db-user R] [--password-stdin] [--gis] [--gis-write]
-# bdus app gis       <instance> <app> [--write]
+# bdus app gis       <instance> <app> [--write] [--no-martin]
 # bdus app unaccent  <instance> [app]
 # bdus app to-pgsql  <instance> <app> [--yes]
 # bdus app optimize-images <instance> <app> [--max-size N] [--dpi N] [--quality N] [--out jpg|webp] [--yes] [--no-backup]
@@ -22,10 +22,13 @@
 #          already-created read-only role or its password). Credentials are
 #          generated (openssl rand -hex 24) and stored in
 #          projects/<app>/gis-config.json (chmod 600) — printed once here too.
-#          This only provisions the role; wiring it into martin-config.yaml so
-#          Martin actually serves tiles is still a manual edit (README.md,
-#          "Vector tiles (Martin)") — not automated, since it's a
-#          hand-maintained file.
+#          With INSTANCE_<n>_MARTIN_PORTS set (one Martin per app) it also starts
+#          the app's own Martin: a free port from that range, martin/<app>/config.yaml
+#          (that app's role only), a `martin-<app>` service in bdus.martin.yml,
+#          the port line in .env, bdus-fw refreshed. Re-running rewrites the config
+#          and restarts it (e.g. after adding styles). --no-martin skips all that.
+#          With only the old shared Martin (_MARTIN_PORT) the entry in
+#          martin-config.yaml stays a manual edit (README.md).
 # unaccent — enables the PostgreSQL `unaccent` extension in a pgsql app's database (every
 #          pgsql app of the instance when <app> is omitted). Idempotent. It is what lets the API
 #          ignore accents in text search (BRADYPUS_ACCENT_INSENSITIVE, on by default for instances
@@ -281,6 +284,12 @@ gis_enable() {   # gis_enable <instance> <app> <want_write:0|1>
     -c "CREATE EXTENSION IF NOT EXISTS postgis" \
     -c "CREATE SCHEMA IF NOT EXISTS gis"
   ok "  extension postgis + schema gis ready in '$dbname'"
+  if martin_per_app "$inst"; then
+    # Martin refuses to start with no source at all, and a new app's gis schema is empty: a
+    # permanent no-op function keeps its own Martin up (it shows in the catalog as <app>.bdus_martin_bootstrap)
+    dc "$inst" exec -T postgres psql -U "$su" -d "$dbname" -v ON_ERROR_STOP=1 -q \
+      -c "CREATE OR REPLACE FUNCTION gis.bdus_martin_bootstrap(z integer, x integer, y integer, query_params json) RETURNS bytea AS \$\$ SELECT NULL::bytea \$\$ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE" </dev/null
+  fi
 
   local martin_user gis_user _mp _gp
   { read -r martin_user; read -r _mp; read -r gis_user; read -r _gp; } < <(gis_cfg "$inst" "$app") || true
@@ -344,12 +353,20 @@ gis_enable() {   # gis_enable <instance> <app> <want_write:0|1>
       -c "GRANT ALL ON ALL SEQUENCES IN SCHEMA gis TO \"$gis_user\""
   fi
 
-  info "  to actually serve tiles, add a postgres: entry to martin-config.yaml — see README.md"
-
   # Warn only: these are instance-wide (every app of "$inst") and open ports on
   # the network, so config.env stays the operator's to edit.
-  if ! instance_has_martin "$inst"; then
-    warn "Martin is off on '$inst' — for tiles set INSTANCE_${inst}_MARTIN=1 and INSTANCE_${inst}_MARTIN_PORT in config.env, then: bdus init $inst"
+  if martin_per_app "$inst"; then
+    if [ "${GIS_MARTIN:-1}" = 1 ]; then
+      local _mu _mp2 _x
+      { read -r _mu; read -r _mp2; read -r _x; read -r _x; } < <(gis_cfg "$inst" "$app") || true
+      martin_enable_app "$inst" "$app" "$dbname" "$_mu" "$_mp2" || true
+    else
+      info "  --no-martin: no Martin started for '$app' (bdus app gis $inst $app, without it, starts one)"
+    fi
+  elif instance_has_martin "$inst"; then
+    info "  the old shared Martin: add a postgres: entry to martin-config.yaml by hand (README.md) — or set INSTANCE_${inst}_MARTIN_PORTS for one Martin per app, started here for you"
+  else
+    warn "Martin is off on '$inst' — for tiles set INSTANCE_${inst}_MARTIN=1 and INSTANCE_${inst}_MARTIN_PORTS=<ip>:<first>-<last> in config.env, then: bdus init $inst, then: bdus app gis $inst $app"
   fi
   if [ "$want_write" -eq 1 ] && [ -z "$(cfg_instance "$inst" POSTGRES_PORT)" ]; then
     warn "Postgres is not published on '$inst', so QGIS can't reach ${gis_user} — set INSTANCE_${inst}_POSTGRES_PORT in config.env, then: bdus init $inst"
@@ -367,6 +384,7 @@ case "$action" in
       case "$1" in
         --gis)       gis=1; shift ;;
         --gis-write) gis=1; giswrite=1; shift ;;
+        --no-martin) GIS_MARTIN=0; shift ;;
         --name)      name="${2:-}"; fwd_args+=("$1" "${2:-}"); shift 2 ;;
         *)           fwd_args+=("$1"); shift ;;
       esac
@@ -383,6 +401,7 @@ case "$action" in
     write=0
     while [ $# -gt 0 ]; do case "$1" in
       --write) write=1; shift ;;
+      --no-martin) GIS_MARTIN=0; shift ;;
       *) die "unknown option: $1" ;;
     esac; done
     instance_known "$inst" || die "unknown instance '$inst'"
@@ -980,6 +999,7 @@ SCRIPT
     say ""
     warn "DELETE $inst/$app ($eng) — irreversible"
     say "  rm -rf projects/$app"
+    [ -z "$(martin_app_port "$inst" "$app")" ] || say "  stop container martin-$app, forget its port, remove martin/$app/"
     if [ "$eng" = pgsql ]; then
       say "  DROP DATABASE \"$dbname\" WITH (FORCE)"
       if [ "$keeprole" -ne 1 ] && [ -n "$dbuser" ] && [ "$dbuser" != "$su" ]; then
@@ -1007,6 +1027,7 @@ SCRIPT
 
     dc "$inst" exec -T -e A="$app" api sh -c '[ -n "$A" ] && rm -rf "projects/$A"'
     ok "  projects/$app removed"
+    martin_disable_app "$inst" "$app" || warn "  could not remove martin-$app — check: docker ps, .env, martin/$app"
 
     if [ "$eng" = pgsql ] && [ -n "$dbname" ]; then
       dc "$inst" exec -T postgres psql -U "$su" -d postgres -q -c "DROP DATABASE IF EXISTS \"$dbname\" WITH (FORCE)"
@@ -1027,7 +1048,9 @@ SCRIPT
         fi
       done
       if [ -n "$martin_user" ] || [ -n "$gis_user" ]; then
-        warn "  remove '$app's entry (if any) from martin-config.yaml by hand — not automated"
+        if [ -n "$(martin_app_port "$inst" "$app")" ]; then :; else
+          warn "  if '$app' was served by the old shared Martin, remove its entry from martin-config.yaml by hand"
+        fi
       fi
     fi
 
