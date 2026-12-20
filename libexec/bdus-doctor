@@ -56,7 +56,15 @@ for i in $INSTANCES; do
   fi
   if instance_has_martin "$i"; then
     chk "  gis-data present"            "[ -d '$d/gis-data' ]"
-    chk "  martin healthy"              "martin_health '$i'"
+    if [ -n "$(env_get "$i" MARTIN_PORT || true)" ]; then
+      chk "  martin healthy (shared)"   "martin_health '$i'"
+    fi
+    for ma in $(martin_apps "$i"); do
+      chk  "  martin $ma: config.yaml is chmod 600"  "[ \"\$(stat -c '%a' '$d/martin/$ma/config.yaml' 2>/dev/null)\" = 600 ]"
+      chk  "  martin $ma: service in $MARTIN_COMPOSE" "grep -q '^  martin-$ma:' '$d/$MARTIN_COMPOSE'"
+      chk  "  martin $ma: healthy"                    "martin_health '$i' '$ma'"
+    done
+    if martin_per_app "$i"; then chkw "  COMPOSE_FILE lists $MARTIN_COMPOSE" "grep -q '^COMPOSE_FILE=.*:$MARTIN_COMPOSE\$' '$d/.env'"; fi
   fi
 done
 

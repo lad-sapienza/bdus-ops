@@ -64,9 +64,16 @@ for i in $INSTANCES; do
 
   # martin
   if instance_has_martin "$i"; then
-    if martin_health "$i"; then
-      ok "  martin  healthy"
-    else bad "  martin  not ready"; rc=1; fi
+    if [ -n "$(env_get "$i" MARTIN_PORT || true)" ]; then   # the old shared one
+      if martin_health "$i"; then
+        ok "  martin  healthy (shared)"
+      else bad "  martin  not ready (shared)"; rc=1; fi
+    fi
+    for ma in $(martin_apps "$i"); do                       # one per app
+      if martin_health "$i" "$ma"; then
+        ok "  martin  $ma  healthy"
+      else bad "  martin  $ma  not ready"; rc=1; fi
+    done
   fi
 
   # newest backup (restic repo at <instance>/backups/repo/)

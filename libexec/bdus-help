@@ -41,7 +41,8 @@ Data
 Applications
   app add    <instance> --name <slug> --engine sqlite|pgsql --email <admin> [--db-name X]
                           [--gis] [--gis-write]   (pgsql: provision PostGIS/Martin/QGIS roles too)
-  app gis    <instance> <app> [--write]   add/retrofit PostGIS + Martin/QGIS roles on an existing app
+  app gis    <instance> <app> [--write] [--no-martin]   add/retrofit PostGIS + Martin/QGIS roles on an
+                          existing app; with INSTANCE_<n>_MARTIN_PORTS it also starts that app's own Martin
   app to-pgsql <instance> <app> [--yes]   convert a live sqlite app to pgsql in place (pgloader)
   app optimize-images <instance> <app> [--max-size N] [--dpi N] [--quality N] [--out jpg|webp]
                           resize/re-encode every raster image in bdus_files (GIFs/PDFs/SVGs
@@ -61,9 +62,10 @@ CORS (per instance — shared by all its apps)
   cors remove <instance> <origin>... [--no-apply]   edits config.env, then runs `bdus init`
 
 Vector tiles (optional, per instance)
-  INSTANCE_<n>_MARTIN=1 in config.env (+ _MARTIN_PORT) adds a Martin service for
-  serving tiles from geodata kept outside BraDypUS (e.g. QGIS) — see `app gis` above
-  to attach an app to it, and README.md ("Vector tiles (Martin)") for the rest.
+  INSTANCE_<n>_MARTIN=1 + INSTANCE_<n>_MARTIN_PORTS=<ip>:<first>-<last> in config.env: every
+  pgsql app gets its OWN Martin container and port, started by `app gis` (serving tiles from
+  geodata kept outside BraDypUS, e.g. QGIS). The old shared Martin (_MARTIN_PORT) still works.
+  See README.md ("Vector tiles (Martin)") for the rest.
 
 Metrics
   metrics collect         one sample per instance (cron: etc/cron.d/bdus-metrics)
