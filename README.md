@@ -1288,7 +1288,9 @@ In the browser: login on prod, no mixed-content warning, a >2MB upload
 succeeds, and (if OAuth is configured) the login redirect comes back on
 `https://`.
 
-**3. Martin over HTTPS (`vtiles.*`, optional)** — same pattern, extending the
+**3. Martin over HTTPS (`vtiles.*`, optional)** — with proxy-ops, one line in `sites.conf`
+(`@profile=martin @martin-apps=<app>`: Basic Auth per app, no public catalog or web page);
+the full procedure is in [docs/gis-app-runbook.md](docs/gis-app-runbook.md). By hand — same pattern, extending the
 existing SAN cert. Martin is plain HTTP, so unlike Postgres there's no
 wire-protocol issue with a normal reverse proxy:
 
