@@ -128,3 +128,12 @@ Poi `proxy check` e, dopo qualche giorno, `sudo certbot renew --cert-name vtiles
 - Mai consegnare il superuser condiviso: solo `<app>_gis` / `<app>_martin`.
 - Un layer il cui nome contiene punti (`caj.gek.elevations`) funziona, ma è facile che sia un refuso
   della tabella `gis.gek.elevations`: controlla i nomi in QGIS.
+
+## Esito su `caj` (prod), 2026-12-20
+
+- App VM: PostGIS 3.5, Martin 2.1.0, ruoli `caj_martin`/`caj_gis`, layer `caj.gek_*` nel catalogo interno.
+- Proxy: `vtiles.bdus.lad-sapienza.it` creato con `proxy apply` (certificato Let's Encrypt a 90 giorni).
+- Verificato da fuori: senza password 401 su tile e stili; 404 su `/`, `/catalog`, `/collections`,
+  `/_/metrics` e sorgenti con virgola; con password (utente `caj`) il TileJSON si apre; `proxy check` verde.
+- Resta da fare solo se serve: QGIS con `caj_gis` (porta 5433, `sslmode=require`) e gli stili in
+  `gis-data/caj/styles/`.
