@@ -1,5 +1,12 @@
 # Attivare PostGIS + tile vettoriali per un'app (runbook)
 
+> **Dal dicembre 2026 ogni app ha il suo Martin.** Il passo 4 qui sotto (voce a mano in
+> `martin-config.yaml`) vale solo per il vecchio Martin condiviso. Con
+> `INSTANCE_<n>_MARTIN_PORTS=<ip>:<da>-<a>` in `config.env` basta `bdus app gis <inst> <app> [--write]`:
+> crea ruoli, container `martin-<app>`, porta (`MARTIN_<APP>_PORT` in `.env`) e config. Sul proxy il nome
+> diventa `vtiles-<app>.<dominio>` (una riga di `sites.conf` per app, un certificato per host, la password
+> in `/etc/nginx/htpasswd/<host>-<app>`). Migrazione di `caj` dal Martin condiviso: vedi in fondo.
+
 Caso reale: l'app `caj` su `prod` (dicembre 2026). Sostituisci `prod`/`caj` con istanza/app.
 Un comando alla volta; vai avanti solo se il precedente è andato bene. I passi 1–7 sono sulla
 **app VM** (bdus-ops), i passi 8–11 sul **proxy** (proxy-ops).
@@ -137,3 +144,24 @@ Poi `proxy check` e, dopo qualche giorno, `sudo certbot renew --cert-name vtiles
   `/_/metrics` e sorgenti con virgola; con password (utente `caj`) il TileJSON si apre; `proxy check` verde.
 - Resta da fare solo se serve: QGIS con `caj_gis` (porta 5433, `sslmode=require`) e gli stili in
   `gis-data/caj/styles/`.
+
+## Migrare `caj` dal Martin condiviso a `martin-caj`
+
+I nomi sorgente (`caj.<tabella>`) restano: per i client cambia solo l'host. Backup prima (`bdus backup prod`).
+
+1. Sulla app VM: `git pull`, `bdus setup host` (regola firewall per le porte con cifre nel nome), poi in
+   `config.env` aggiungi `INSTANCE_prod_MARTIN_PORTS=192.168.4.39:8100-8139` **senza** togliere `_MARTIN_PORT`.
+2. `bdus init prod` (scrive `bdus.martin.yml`; il Martin vecchio non si tocca), poi `bdus app gis prod caj`.
+   Verifica: `bdus status prod`, `curl http://192.168.4.39:8100/catalog` (solo `caj.*`, più `caj.bdus_martin_bootstrap`),
+   `sudo iptables -S DOCKER-USER | grep 8100`.
+3. Proxy: record DNS `vtiles-caj.bdus.lad-sapienza.it`; copia la password
+   (`sudo cp /etc/nginx/htpasswd/vtiles.bdus.lad-sapienza.it-caj /etc/nginx/htpasswd/vtiles-caj.bdus.lad-sapienza.it-caj`,
+   stessi permessi 640 `www-data`); riga in `sites.conf`
+   `vtiles-caj.bdus.lad-sapienza.it  192.168.4.39:8100  proxy  vtiles-caj.bdus.lad-sapienza.it  @profile=martin @martin-apps=caj  …`;
+   `proxy apply vtiles-caj.bdus.lad-sapienza.it --dry-run`, poi senza `--dry-run`; verifica come al passo 11.
+4. Periodo con entrambi gli host: sposta i client (QGIS/MapLibre) uno alla volta sul nuovo host.
+5. Dismissione del vecchio: togli la riga `vtiles.bdus…` da `sites.conf` (e `proxy apply`), poi su app VM
+   togli `INSTANCE_prod_MARTIN_PORT` da `config.env`, `docker compose rm -sf martin` in `/srv/bradypus/prod`,
+   sposta via `martin-config.yaml`, `sudo systemctl restart bdus-fw`.
+6. Rollback: fino al punto 5 basta fermare `martin-caj` (`docker compose stop martin-caj`) e lasciare il vecchio host;
+   dopo, rimetti `INSTANCE_prod_MARTIN_PORT` e `martin-config.yaml`, `bdus init prod` (mai `--force`).

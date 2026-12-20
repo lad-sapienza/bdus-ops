@@ -429,9 +429,11 @@ Creates `$BDUS_ROOT/<instance>/` from the `INSTANCE_<instance>_*` keys in
   `INSTANCE_<n>_TRUSTED_PROXIES`, and — when `INSTANCE_<n>_POSTGRES=1` — a
   `postgis/postgis:16-3.5-alpine` service instead of plain `postgres`; any
   database can `CREATE EXTENSION postgis` or not, at no cost either way)
-- when `INSTANCE_<n>_MARTIN=1` (requires `POSTGRES=1`): adds the `martin`
-  service, `gis-data/` (bind mount for styles/sprites/fonts, mounted only into
-  `martin`, never `api`), and a `martin-config.yaml` scaffold — written once,
+- when `INSTANCE_<n>_MARTIN=1` (requires `POSTGRES=1`): writes `bdus.martin.yml`
+  (the third file of `COMPOSE_FILE`: one `martin-<app>` service for every
+  `MARTIN_<APP>_PORT` line of `.env` — see "Vector tiles (Martin)") and creates
+  `gis-data/`. Only for the *old shared* Martin (`INSTANCE_<n>_MARTIN_PORT` set): the `martin`
+  service and a `martin-config.yaml` scaffold — written once,
   never overwritten, so hand-added per-app sources survive re-running `init`.
   Martin refuses to start with zero configured tile sources, so the scaffold
   includes a permanent no-op bootstrap function (`bdus init` creates it in the
@@ -474,9 +476,30 @@ EOF
 
 #### Vector tiles (Martin)
 
-Opt-in per instance (`INSTANCE_<n>_MARTIN=1` + `_MARTIN_PORT`), for serving
-data that's maintained *outside* BraDypUS (typically QGIS) but relevant to a
-project — not a feature of the app itself. Martin has no built-in
+**One Martin per app** (apps belong to different subjects). Opt-in per instance in `config.env`:
+
+```
+INSTANCE_prod_MARTIN=1
+INSTANCE_prod_MARTIN_PORTS=192.168.4.39:8100-8139    # the range the app ports are taken from
+```
+
+`bdus init prod` once (writes `bdus.martin.yml`, adds it to `COMPOSE_FILE`), then
+`bdus app gis prod <app> [--write]` does everything for the app, automatically: the `gis` schema and roles
+(below), a free port from the range (kept in `.env` as `MARTIN_<APP>_PORT=<ip>:<port>`; `bdus-fw` opens it to
+the proxy from there), `martin/<app>/config.yaml` (0600, only that app's `<app>_martin` role, `pool_size: 4`),
+the `martin-<app>` service (only `gis-data/<app>/` mounted) and its health check. Nothing to edit by hand;
+`--no-martin` skips the container. The sources keep the name `<app>.<table>` (catalog of that Martin only).
+Styles go in `gis-data/<app>/styles/`; re-run `bdus app gis` afterwards (it rewrites the config and restarts
+that Martin). `bdus app delete` removes the container, the port line and the config. `status` and `doctor`
+check each Martin. `config.yaml` and `bdus.martin.yml` are derived state, not backed up: after a restore,
+`bdus app gis <inst> <app>` rebuilds them (same port, from `.env`).
+Use app names that are DNS-safe on the proxy (`_` becomes `-` in `vtiles-<app>.…`).
+
+*The old shared Martin* (`INSTANCE_<n>_MARTIN_PORT`, one process and `martin-config.yaml` for every app) still
+works next to the new ones; the rest of this section describes it, and how `caj` moves away from it is in
+`docs/gis-app-runbook.md`.
+
+Martin has no built-in
 authentication; exposure is the published port filtered by the same
 `bdus-fw` IP allowlist as `BDUS_PORT`, not a reverse-proxy change.
 
