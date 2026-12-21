@@ -266,33 +266,56 @@ Il vecchio Martin si può togliere anche con client ancora da spostare, ma da qu
 
 ### B. Sulla app VM: fermare e togliere il servizio
 
+L'ordine è obbligatorio: il servizio `martin` si rimuove **mentre il `.env` ha ancora `MARTIN_PORT`**. Il suo
+compose lo richiede: senza quella riga `docker compose` fallisce con "required variable MARTIN_PORT is
+missing" e il servizio non si ferma. Non toccare `.env` e `config.env` prima di aver finito questo passo.
+
 ```bash
 cd /srv/bradypus/prod
-docker compose rm -sf martin                       # ferma e rimuove il container (il servizio è ancora nel compose)
+grep -c '^MARTIN_PORT=' .env                       # deve stampare 1
+docker compose rm -sf martin
 docker compose ps | grep martin                    # resta solo martin-caj (e gli altri martin-<app>)
 ```
 
-Fallo **prima** di cambiare `config.env`: dopo, il servizio non è più nel compose e `rm` non lo trova
-(in quel caso `docker rm -f` sul nome del container).
+Se `rm -sf martin` si lamenta di `MARTIN_PORT` (hai già toccato il `.env`) o il container è rimasto, toglilo per
+nome: `docker rm -f bdus-prod-martin-1` (il nome esatto è nell'elenco di `docker ps`).
 
 ### C. Togliere la configurazione
 
 1. Metti al sicuro la config vecchia (contiene password in chiaro) e poi eliminala dopo il passo D:
    ```bash
-   sudo install -m 600 /srv/bradypus/prod/martin-config.yaml /root/martin-config.yaml.bak
-   mv /srv/bradypus/prod/martin-config.yaml /srv/bradypus/prod/martin-config.yaml.old
+   cd /srv/bradypus/prod
+   sudo install -m 600 martin-config.yaml /root/martin-config.yaml.bak
+   mv martin-config.yaml martin-config.yaml.old
    ```
-2. In `config.env` (checkout bdus-ops) cancella la riga `INSTANCE_prod_MARTIN_PORT=…`.
-   **Lascia** `INSTANCE_prod_MARTIN=1` e `INSTANCE_prod_MARTIN_PORTS=…`.
+2. Trova il `config.env` che `bdus init` legge davvero. Non è il `.env` dell'istanza e non sempre è in
+   `~/bdus-ops`: su `prod` è `/srv/bradypus/ops/config.env`.
+   ```bash
+   echo "${BDUS_OPS_CONFIG:-$(dirname "$(readlink -f "$(command -v bdus)")")/../config.env}"
+   ```
+   Nel file togli la riga `INSTANCE_prod_MARTIN_PORT=…` (senza S finale: si commenta con `#` o si cancella).
+   **Lascia** `INSTANCE_prod_MARTIN=1` e `INSTANCE_prod_MARTIN_PORTS=…`. Verifica prima di andare avanti:
+   ```bash
+   grep -n '^INSTANCE_prod_MARTIN' /srv/bradypus/ops/config.env
+   ```
+   Devono comparire **solo** `INSTANCE_prod_MARTIN=1` e `INSTANCE_prod_MARTIN_PORTS=…`. Se vedi
+   `…_MARTIN_PORT=` attivo (non commentato), `init` rifà lo scaffold e rilancia il vecchio Martin.
 3. Rigenera il compose, senza `--force`:
    ```bash
    bdus init prod
    ```
-   L'override non contiene più il servizio `martin`; `.env exists — kept`. Postgres non si ricrea.
-4. Togli la riga ormai inutile dal `.env` dell'istanza (è anche quella che `status`/`doctor` usano per
-   cercare il vecchio Martin):
+   Nell'output **non** devono comparire `martin-config.yaml (bootstrap scaffold)` né
+   `martin bootstrap function ready`; devono esserci `bdus.override.yml`, `bdus.martin.yml (N per-app Martin)` e
+   `.env exists — kept`. Postgres non si ricrea. Se compaiono le due righe vietate: torna al punto 2, poi
+   ripeti il passo B (`docker compose rm -sf martin`, perché `MARTIN_PORT` è ancora nel `.env`) e cancella
+   `martin-config.yaml` ricreato (la copia vera è nel `.bak`).
+   Un avviso "Found orphan containers (bdus-prod-martin-1)" significa che il container vecchio c'è ancora:
+   `docker rm -f bdus-prod-martin-1`.
+4. **Solo dopo** un `init` pulito, togli la riga ormai inutile dal `.env` dell'istanza (è anche quella che
+   `status`/`doctor` usano per cercare il vecchio Martin):
    ```bash
    sed -i '/^MARTIN_PORT=/d' /srv/bradypus/prod/.env
+   grep -c '^MARTIN_PORT=' /srv/bradypus/prod/.env      # 0
    ```
 5. Firewall: `bdus-fw` aggiunge regole per le porte che trova nei `.env` ma non toglie quelle di porte
    sparite, quindi la regola della 8091 resta finché non riavvii il server. È innocua (la porta non è più
@@ -307,9 +330,10 @@ Fallo **prima** di cambiare `config.env`: dopo, il servizio non è più nel comp
 ### D. Verifica
 
 ```bash
-bdus status prod && bdus doctor prod       # nessuna riga "martin" senza app; martin caj healthy
+bdus status prod; bdus doctor prod         # solo martin-caj; "&&" fermerebbe doctor se status esce con errore
 (cd /srv/bradypus/prod && docker compose ps)     # martin-caj su, nessun servizio 'martin'
-curl -s http://192.168.4.39:8100/health    # martin-caj ancora su
+curl -s http://192.168.4.39:8100/health    # OK: martin-caj ancora su
+curl -s -o /dev/null -w '%{http_code}\n' http://192.168.4.39:8091/health   # 000: il vecchio Martin è sparito
 curl -s -o /dev/null -w '%{http_code}\n' -u caj:<password> https://vtiles-caj.bdus.lad-sapienza.it/caj.gek_detail   # 200
 proxy check                                 # sul proxy, tutto verde
 ```
