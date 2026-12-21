@@ -355,9 +355,12 @@ e il record DNS. `gis-data/caj/` non viene toccata: cancellala a mano se non ser
 - Mai `bdus init --force`: rigenera le password. Mai consegnare il superuser: solo `<app>_gis` / `<app>_martin`.
 - Il prefisso `<app>.` e la password sono denominazione e cancello, non isolamento dei dati: l'isolamento
   lo danno il Martin dedicato (vede solo il suo database) e il ruolo `<app>_martin` (solo schema `gis`).
-- Con i permessi di default, `PUBLIC` può fare `CONNECT` su tutti i database: `caj_martin` potrebbe
-  collegarsi al database di un'altra app e leggerne il catalogo (non le tabelle). Non ancora corretto;
-  vedi il rimedio `REVOKE CONNECT … FROM PUBLIC` da valutare prima della seconda app GIS.
+- Un database creato da `bdus app add`/`import` nasce già senza `CONNECT` per `PUBLIC`. `bdus app gis` lo
+  riafferma e lo dà solo ai ruoli dell'app (utente dell'app, `<app>_martin`, `<app>_gis`), anche per i
+  database più vecchi o creati a mano: il Martin di un'app non può collegarsi al database di un'altra.
+  Per una verifica su `prod`: `SELECT datname, datacl FROM pg_database` non deve mostrare `=Tc/…` (PUBLIC con
+  `c` = CONNECT) sui database delle app. Restano apribili a tutti i database `postgres` e `template1`. Se per un'app
+  aggiungi a mano un altro ruolo che deve collegarsi, dagli `GRANT CONNECT ON DATABASE <app> TO <ruolo>`.
 - Pool: ogni Martin tiene al massimo 4 connessioni a Postgres (`pool_size: 4`); con molte app controlla
   `max_connections` (100 di default, condivise con PHP).
 - Catalogo e pagina web di Martin non si disattivano in Martin ma sul proxy (profilo `martin`); dall'interno

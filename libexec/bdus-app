@@ -353,6 +353,20 @@ gis_enable() {   # gis_enable <instance> <app> <want_write:0|1>
       -c "GRANT ALL ON ALL SEQUENCES IN SCHEMA gis TO \"$gis_user\""
   fi
 
+  # Isolation between apps: by default PUBLIC may CONNECT to every database, so "<app>_martin"
+  # (or any other app's role) could log in to this database and read its catalog. Close that door
+  # and name who may connect: the app's own roles. The superuser and the database owner are
+  # unaffected. Idempotent; runs on every call so a role added later is covered too.
+  local _c _conn=""
+  for _c in "$dbuser" "$martin_user" "$gis_user"; do
+    [ -n "$_c" ] && _conn="${_conn:+$_conn, }\"$_c\""
+  done
+  dc "$inst" exec -T postgres psql -U "$su" -d postgres -v ON_ERROR_STOP=1 -q \
+    -c "REVOKE CONNECT ON DATABASE \"$dbname\" FROM PUBLIC" \
+    -c "GRANT CONNECT ON DATABASE \"$dbname\" TO $_conn" </dev/null \
+    && ok "  CONNECT on '$dbname' limited to its own roles (PUBLIC revoked)" \
+    || warn "  could not restrict CONNECT on '$dbname' — other apps' roles may still log in to it"
+
   # Warn only: these are instance-wide (every app of "$inst") and open ports on
   # the network, so config.env stays the operator's to edit.
   if martin_per_app "$inst"; then
