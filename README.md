@@ -424,8 +424,8 @@ Creates `$BDUS_ROOT/<instance>/` from the `INSTANCE_<instance>_*` keys in
   if `INSTANCE_<n>_POSTGRES_PORT` is set — publishes Postgres itself, with
   TLS, see below); for a Martin instance, `MARTIN_PORT`
 - writes `bdus.override.yml` (env passthrough, `no-new-privileges`, `mem_limit`,
-  the bind mounts above, the optional `BRADYPUS_CORS_ORIGIN` from
-  `INSTANCE_<n>_CORS_ORIGIN`, the optional `BRADYPUS_TRUSTED_PROXIES` from
+  the bind mounts above, for older images the optional
+  `BRADYPUS_CORS_ORIGIN` from `INSTANCE_<n>_CORS_ORIGIN`, the optional `BRADYPUS_TRUSTED_PROXIES` from
   `INSTANCE_<n>_TRUSTED_PROXIES`, and — when `INSTANCE_<n>_POSTGRES=1` — a
   `postgis/postgis:16-3.5-alpine` service instead of plain `postgres`; any
   database can `CREATE EXTENSION postgis` or not, at no cost either way)
@@ -1057,21 +1057,23 @@ instance up and verifies the backup. The replaced values are kept in
 Samples, summary and alerts — see "Metrics". `config.env`: `METRICS_DIR`,
 `ALERT_CMD`, `ALERT_MEM_PCT`, `ALERT_DISK_PCT`, `ALERT_5XX`.
 
-### `bdus cors list [instance|all]` · `add|remove <instance> <origin>... [--no-apply]`
+### `bdus cors list [instance|all]` · `add|remove <instance> <app> <origin>...`
 
-Manage the API's CORS allow-list (`BRADYPUS_CORS_ORIGIN`). In BraDypUS 5 CORS is
-**per instance, not per app**: it is one environment variable of the api container
-(read in `bdus-api/index.php`), so every app served by the instance shares the list.
-Origins are matched exactly — `scheme://host[:port]`, no path, no wildcard; input is
-lower-cased and a trailing `/` stripped, anything else is rejected.
+Manage the CORS origins of each app: the other sites whose pages may call it from a
+browser. An interface on the same address as the API needs none. Origins are matched
+exactly — `scheme://host[:port]`, no path, no wildcard; input is lower-cased and a
+trailing `/` stripped, anything else is rejected. The list lives in the app's own
+database (the same as Configuration → App settings), so a change applies at once.
 
-- `list` shows the origins in `config.env` and flags `init pending` when they differ
-  from what the generated `bdus.override.yml` currently carries.
-- `add` / `remove` (alias `rm`) rewrite `INSTANCE_<n>_CORS_ORIGIN` in `config.env`
-  (previous copy kept as `config.env.bak`), then run `bdus init <instance>` to bake it
-  into `bdus.override.yml` and recreate the api container. `--no-apply` only edits
-  `config.env`. Adding an origin already present, or removing one that isn't, is a
-  warning, not an error.
+- `list` shows the origins of every app.
+- `add` / `remove` (alias `rm`) take one app at a time. Adding an origin already
+  present, or removing one that isn't, is a warning, not an error.
+- **Older images** keep one list for the whole instance: set
+  `INSTANCE_<n>_CORS_ORIGIN` in `config.env` and run `bdus init <instance>`.
+  `bdus cors add|remove` refuses there.
+- **Upgrading** from such an image: the old list is not copied. `bdus update` and
+  `bdus cors list` print the `bdus cors add` commands to run while the line is still
+  in `config.env`; delete it afterwards.
 
 ### `bdus logs <instance> [args…]`
 
@@ -1126,10 +1128,10 @@ to open that same catalog file — it would have caught this immediately.
 | `INSTANCE_<n>_LAYOUT` | `pair` (default): `api` + `frontend`; `single`: one container — see "One container" |
 | `INSTANCE_<n>_POSTGRES` | `1` adds a shared Postgres (PostGIS-enabled) service, `0` sqlite only |
 | `INSTANCE_<n>_ALLOW_NEW_APP` | `0` (prod) or `1` (demo/edu) |
-| `INSTANCE_<n>_CORS_ORIGIN` | optional: sets the API's `BRADYPUS_CORS_ORIGIN` — one or more allowed origins, **space-separated** (exact match, no wildcard). Quote it in `config.env` when it contains a space. Empty (default) leaves it unset (no CORS headers). Baked into `bdus.override.yml`, so a plain `bdus init <instance>` re-run picks up a change |
+| `INSTANCE_<n>_CORS_ORIGIN` | **older images only** (one list for the whole instance, space-separated; baked into `bdus.override.yml`, applied by `bdus init <instance>`). Newer images ignore it: use `bdus cors add <instance> <app> <origin>` |
 | `INSTANCE_<n>_TRUSTED_PROXIES` | **required with `LAYOUT=single`** (the proxy's IP, or `none`), otherwise optional: sets the API's `BRADYPUS_TRUSTED_PROXIES` — comma-separated IPs / IPv4 CIDRs of the proxies in front of the API, whose `X-Forwarded-For` is believed for the per-address **rate limits** (API keys, failed logins; HTTP 429). With two containers, empty (default) keeps the private ranges set by `bradypus.yml` (`10/8`, `172.16/12`, `192.168/16`), which cover the frontend container and a proxy VM on the LAN — no manual step. The outer nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for`. Baked into `bdus.override.yml` |
 | `INSTANCE_<n>_PUBLIC_HOST` | optional: the instance's public host name on the proxy VM. `bdus doctor` asks `HEALTH_PATH` through it (a warning if it does not answer) and prints the `proxy add …` command for the proxy VM. Read-only |
-| `INSTANCE_<n>_ACCENT_INSENSITIVE` | `1` makes the API's text search ignore accents and case (`BRADYPUS_ACCENT_INSENSITIVE`), `0` leaves it off. Empty (default): `1` when `POSTGRES=1`, else `0`. Needs api image ≥ 5.26. On pgsql apps it relies on the `unaccent` extension: `bdus app add` / `import` enable it, `bdus app unaccent <instance> [app]` does it for apps created earlier. Baked into `bdus.override.yml` (a plain `bdus init <instance>` re-run picks up a change) |
+| `INSTANCE_<n>_ACCENT_INSENSITIVE` | `1` makes the API's text search ignore accents and case (`BRADYPUS_ACCENT_INSENSITIVE`), `0` leaves it off. Empty (default): `1` when `POSTGRES=1`, else `0`. Needs api image ≥ 5.26. On pgsql apps it relies on the `unaccent` extension: `bdus app add` / `import` enable it, `bdus app unaccent <instance> [app]` does it for apps created earlier. Baked into `bdus.override.yml` (a plain `bdus init <instance>` re-run picks up a change). Newer images make this a setting of each app (App settings): the database upgrade copies the value into the existing apps once, and `bdus app add` applies it to new ones; changing it here afterwards has no effect |
 | `INSTANCE_<n>_MEM_API` / `_MEM_FRONT` | container memory limits (`single`: only `MEM_API`) |
 | `INSTANCE_<n>_MARTIN` | `1` adds a Martin (vector tile) service — requires `POSTGRES=1` |
 | `INSTANCE_<n>_MARTIN_PORT` | `<ip>:<port>` bind for Martin (only used when `MARTIN=1`) |

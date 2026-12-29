@@ -56,10 +56,10 @@ Applications
   app import <instance> <archive> [--force] [--new-jwt]   the reverse, incl. into another instance
   app delete <instance> <app> [--yes] [--no-backup] [--keep-role]   exports first, then removes
 
-CORS (per instance — shared by all its apps)
-  cors list [inst|all]    allowed origins of the API (BRADYPUS_CORS_ORIGIN), flags `init pending`
-  cors add <instance> <origin>... [--no-apply]      e.g. https://myapp.github.io
-  cors remove <instance> <origin>... [--no-apply]   edits config.env, then runs `bdus init`
+CORS (the other sites whose pages may call an app; applies at once)
+  cors list [inst|all]    the origins of every app
+  cors add <instance> <app> <origin>...      e.g. https://myapp.github.io
+  cors remove <instance> <app> <origin>...
 
 Vector tiles (optional, per instance)
   INSTANCE_<n>_MARTIN=1 + INSTANCE_<n>_MARTIN_PORTS=<ip>:<first>-<last> in config.env: every

@@ -404,6 +404,15 @@ case "$action" in
       esac
     done
     "$BDUS_OPS_DIR/vendor/add-app.sh" "$(instance_dir "$inst")" "${fwd_args[@]}"
+    # accent-insensitive search is a setting of the app: images with it do not take it from the
+    # environment for new apps (older ones do, and have no such method)
+    if [ "$(instance_accent "$inst")" = 1 ] && [ -n "$name" ]; then
+      dc "$inst" exec -T -u www-data -e A="$name" api php -r '
+        define("MAIN_DIR", getcwd() . "/"); require "vendor/autoload.php"; error_reporting(E_ALL & ~E_DEPRECATED);
+        if (method_exists("Config\\AppSettings", "saveAccentInsensitive")
+          && !Config\AppSettings::saveAccentInsensitive(new DB\DB(getenv("A")), true)) exit(1);
+      ' </dev/null || warn "  could not switch on accent-insensitive search for '$name' (App settings in the interface)"
+    fi
     if [ "$gis" -eq 1 ]; then
       [ -n "$name" ] || die "internal error: --name not captured for --gis"
       gis_enable "$inst" "$name" "$giswrite"

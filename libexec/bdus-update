@@ -83,6 +83,7 @@ while read -r i <&3; do
         *) die "$i: at least one app failed to upgrade (see above, and that app's own log). The code is on $ver; the app is unchanged or partly migrated — fix it, then: bdus app upgrade $i. Backup is in bdus backup list $i" ;;
       esac
     fi
+    warn_legacy_cors "$i"
   else
     bad "$i did not come back — reverting pin to $cur"
     mv "$(instance_dir "$i")/.env.bak" "$(instance_dir "$i")/.env"

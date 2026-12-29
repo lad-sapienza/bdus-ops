@@ -266,6 +266,33 @@ upgrade_apps() {   # upgrade_apps <instance> [--dry-run]
   dc "$i" exec -T -u www-data api php bin/upgrade-app.php --all "$@" >&2 </dev/null
 }
 
+# ── per-app settings of the API ─────────────────────────────────────────────
+# names of the apps of an instance, one per line (the api container must be up)
+instance_apps() {   # instance_apps <instance>
+  dc "$1" exec -T api sh -c 'for d in projects/*/; do [ -f "$d/config.json" ] && basename "$d"; done; true' </dev/null
+}
+
+# 0 if the running api image keeps CORS origins per app (bin/cors-origins.php)
+has_app_cors() { dc "$1" exec -T api test -f bin/cors-origins.php 2>/dev/null </dev/null; }
+
+# INSTANCE_<n>_CORS_ORIGIN only reaches older images. On a newer one, say what to run instead.
+warn_legacy_cors() {   # warn_legacy_cors <instance>
+  local i="$1" old a
+  old="$(cfg_instance "$i" CORS_ORIGIN)"
+  [ -n "$old" ] && has_app_cors "$i" || return 0
+  warn "$i: INSTANCE_${i}_CORS_ORIGIN is ignored by this version — CORS origins are now set on each app."
+  say  "  For every app that another site calls (not necessarily all of them):"
+  for a in $(instance_apps "$i"); do say "    bdus cors add $i $a $old"; done
+  say  "  then delete the INSTANCE_${i}_CORS_ORIGIN line from $CONFIG_FILE and run: bdus init $i"
+}
+
+# 1 if text search should ignore accents on this instance (config.env, else on with Postgres)
+instance_accent() {
+  local a; a="$(cfg_instance "$1" ACCENT_INSENSITIVE)"
+  [ -n "$a" ] || { [ "$(cfg_instance "$1" POSTGRES)" = 1 ] && a=1 || a=0; }
+  printf '%s' "$a"
+}
+
 valid_semver() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 
 # ── secrets ─────────────────────────────────────────────────────────────────
